@@ -103,6 +103,9 @@ pub enum EncodeError {
     /// The mark is not a position in the written data.
     #[error("mark is not in the written data")]
     InvalidMark,
+    /// The value is not permitted, for example an object identifier with one arc.
+    #[error("value is not permitted")]
+    InvalidValue,
 }
 
 #[cfg(test)]
