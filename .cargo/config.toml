@@ -4,4 +4,6 @@
 # `build.warnings` also turns the warnings of Cargo itself into errors, for
 # example an unused manifest key.
 lint = "clippy --config build.warnings='deny' --workspace --all-targets --all-features --locked -- --deny warnings"
+# The guard rule of docs/design.md: the protocol modules compile with no feature.
+lint-core = "clippy --config build.warnings='deny' -p tase2 --no-default-features --locked -- --deny warnings"
 test-all = "test --workspace --all-features --locked"

@@ -67,6 +67,3 @@ name = "tase2"
 path = "."
 tag_prefix = "v"
 release_type = "rust"
-sub_packages = [
-    { name = "placeholder", path = "crates/placeholder", release_type = "rust" },
-]

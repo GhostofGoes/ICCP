@@ -6,7 +6,7 @@ Instructions for AI agents that change this repository. [CONTRIBUTING.md](CONTRI
 
 The project is in the design phase. [`docs/design.md`](docs/design.md) is the design, and [`docs/decisions.md`](docs/decisions.md) records the decisions of the maintainer. If neither file covers a point, do not settle the point in code or configuration without the maintainer's approval.
 
-`crates/placeholder` is empty and exists only because Cargo needs a member crate. When you add the first real crate, delete the placeholder. `go/doc.go` is a placeholder package of the same kind for the Go tools.
+`go/doc.go` is a placeholder package for the Go tools.
 
 ## Rules
 

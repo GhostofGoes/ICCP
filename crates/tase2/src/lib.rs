@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! ICCP (TASE.2, IEC 60870-6) protocol with a core that does no I/O.
+//!
+//! The protocol modules take octets and return values. They read no clock, open no socket, and
+//! start no task. The crate is `no_std` and needs `alloc`.
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub mod dialect;
+pub mod error;
+pub mod limits;
+#[cfg(test)]
+mod testdata;

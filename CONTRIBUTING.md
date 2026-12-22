@@ -106,7 +106,7 @@ If your network inspects TLS, first put its root CA certificate in `.devcontaine
 
 ## Rust Code
 
-The lint levels are in the root [`Cargo.toml`](Cargo.toml), and CI denies all warnings. The code reads network input that is not trusted, so the lints reject the common causes of a panic or an overflow. Return an error instead. The lints do not find every cause. For example, `split_at` and `copy_from_slice` panic on a wrong length, and no lint reports them.
+The lint levels are in the root [`Cargo.toml`](Cargo.toml), and CI denies all warnings. The code reads network input that is not trusted, so the lints reject the common causes of a panic or an overflow. Return an error instead. The standard lints do not find every cause. [`clippy.toml`](clippy.toml) therefore also bans methods such as `split_at` and `copy_from_slice`, which panic on a wrong length.
 
 - Start each source file with `// SPDX-License-Identifier: GPL-3.0-or-later`. A hook fails a Rust file that does not start with this line.
 - Add `#![forbid(unsafe_code)]` to each crate that does not need unsafe code. Each unsafe block needs a `SAFETY` comment.

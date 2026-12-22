@@ -68,6 +68,9 @@ jobs:
       # aliases (.cargo/config.toml) that the Makefile also uses.
       - name: Run Clippy
         run: cargo lint
+      - name: Lint the protocol crate with no features
+        if: ${{ !cancelled() }}
+        run: cargo lint-core
       - name: Run tests
         # also after a Clippy failure, so that one run reports both results
         if: ${{ !cancelled() }}
@@ -130,6 +133,23 @@ jobs:
       - name: Check licenses, advisories, bans, and sources
         run: make deny
 
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Build the package and check its license file
+        run: make package
+
   go:
     name: Go module
     runs-on: ubuntu-latest
@@ -158,7 +178,7 @@ jobs:
     # A skipped job counts as passed, so this job must run when a job fails.
     if: always()
     name: ci-ok
-    needs: [test, doc, msrv, deny, go]
+    needs: [test, doc, msrv, deny, package, go]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

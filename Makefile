@@ -1,6 +1,6 @@
 GO_TARGETS := check clean coverage format install install-dev lint test vuln
 
-.PHONY: all build check clean clippy deny doc format help install-dev install-prek links lint msrv prek print-msrv test version
+.PHONY: all build check clean clippy deny doc format help install-dev install-prek links lint msrv package prek print-msrv test version
 .PHONY: $(addprefix go-,$(GO_TARGETS))
 .DEFAULT_GOAL := help
 
@@ -22,16 +22,17 @@ help:
 	@echo "Available targets:"
 	@echo ""
 	@echo "Development:"
-	@echo "  all          - Run every check (lint, test, doc, deny)"
+	@echo "  all          - Run every check (lint, test, doc, deny, package)"
 	@echo "  build        - Build the workspace"
 	@echo "  check        - Run the prek hooks and show a diff on failure (for CI)"
-	@echo "  clippy       - Lint the Rust code (cargo lint)"
+	@echo "  clippy       - Lint the Rust code (cargo lint and cargo lint-core)"
 	@echo "  deny         - Check licenses, advisories, bans, and sources of the dependencies"
 	@echo "  doc          - Build the API documentation"
 	@echo "  format       - Format the Rust code"
 	@echo "  links        - Check the links in the documents (needs lychee, sends a request to each site)"
 	@echo "  lint         - Run the prek hooks and fix issues (formatting, linting, etc)"
 	@echo "  msrv         - Check the workspace with the minimum Rust version ($(MSRV))"
+	@echo "  package      - Build the tase2 package, and check that it has the license"
 	@echo "  prek         - Alias for 'lint'"
 	@echo "  test         - Run the Rust tests (cargo test-all), and the Go tests if Go is installed"
 	@echo ""
@@ -58,7 +59,7 @@ help:
 	@echo "  print-msrv   - Print the minimum Rust version"
 	@echo "  version      - Show versions of installed tools"
 
-all: lint test doc deny
+all: lint test doc deny package
 
 build:
 	cargo build --workspace --all-features --locked
@@ -84,9 +85,10 @@ prek:
 format:
 	cargo fmt --all
 
-# The aliases `lint` and `test-all` are in .cargo/config.toml.
+# The aliases `lint`, `lint-core`, and `test-all` are in .cargo/config.toml.
 clippy:
 	cargo lint
+	cargo lint-core
 
 test:
 	cargo test-all
@@ -102,6 +104,11 @@ doc:
 deny:
 	$(call check-command,cargo-deny,Please install cargo-deny (run 'make install-dev' or see https://embarkstudios.github.io/cargo-deny/))
 	cargo deny --all-features --locked check
+
+# --allow-dirty: `make all` runs before the commit. CI has a clean checkout.
+package:
+	cargo package -p tase2 --locked --allow-dirty
+	cargo package -p tase2 --locked --allow-dirty --list | grep -qx LICENSE
 
 msrv:
 	$(call check-command,rustup,Please install rustup (https://rustup.rs))

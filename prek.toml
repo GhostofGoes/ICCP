@@ -232,6 +232,8 @@ rev = "26cd0bb1497f53caf41ea4990acfca823d866cef"  # frozen: v1.11.4
 [[repos.hooks]]
 id = "tombi-format"
 args = ["--cache-ttl", "604800"]
+# Cargo writes this file with its own indentation, and it would undo the format.
+exclude = '(^|/)Cargo\.lock$'
 stage_fixed = true
 groups = ["fix"]
 priority = "format"

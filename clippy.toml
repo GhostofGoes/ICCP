@@ -6,3 +6,23 @@ allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true
 allow-print-in-tests = true
 allow-unwrap-in-tests = true
+
+# The guard rules of docs/design.md. A name that Clippy cannot find is not always
+# a warning, so test each new entry. Write `alloc::vec`, because the `no_std`
+# build does not load `std`. Write `slice::name` for a method of a slice.
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "the protocol modules do no I/O (docs/design.md, Guard rules)" },
+    { path = "std::time::SystemTime::now", reason = "the protocol modules do no I/O (docs/design.md, Guard rules)" },
+    { path = "slice::split_at", reason = "panics if the index is out of bounds: use `split_at_checked`" },
+    { path = "slice::split_at_mut", reason = "panics if the index is out of bounds: use `split_at_mut_checked`" },
+    { path = "slice::copy_from_slice", reason = "panics if the lengths differ: check the lengths, then use `iter_mut().zip()`" },
+    { path = "slice::chunks", reason = "panics if the size is zero: use `as_chunks`, or `split_at_checked` in a loop" },
+    { path = "alloc::vec::Vec::drain", reason = "panics if the range is out of bounds: use `retain`, `truncate`, or `clear`" },
+    { path = "alloc::vec::Vec::remove", reason = "panics if the index is out of bounds: use `retain` or `pop`" },
+    { path = "alloc::vec::Vec::split_off", reason = "panics if the index is out of bounds: copy the end with `split_at_checked`, then use `truncate`" },
+]
+disallowed-types = [
+    { path = "std::net::TcpStream", reason = "the protocol modules do no I/O (docs/design.md, Guard rules)" },
+    { path = "std::net::TcpListener", reason = "the protocol modules do no I/O (docs/design.md, Guard rules)" },
+    { path = "std::net::UdpSocket", reason = "the protocol modules do no I/O (docs/design.md, Guard rules)" },
+]

@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The decoder modes, and the deviations of real peers from the standard.
+
+use alloc::vec::Vec;
+use core::fmt;
+
+use crate::error::{DecodeError, DecodeErrorKind, Layer};
+use crate::limits::Limits;
+
+/// The mode of a decoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the design has exactly two decoder modes"
+)]
+pub enum Mode {
+    /// Rejects input that a conformant encoder never sends.
+    Strict,
+    /// Accepts the known deviations of real peers, and reports each one.
+    Tolerant,
+}
+
+/// A known deviation of a real peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Deviation {
+    /// The reserved octet of the TPKT header is not zero.
+    TpktReservedNonZero,
+    /// The TPDU size of a COTP connection is not permitted in class 0.
+    CotpTpduSizeNotClass0 {
+        /// The size in the PDU, as a power of two.
+        exponent: u8,
+    },
+    /// A COTP connection PDU has user data, which class 0 does not permit.
+    CotpUserDataInConnect,
+    /// The sequence number of a COTP data PDU is not zero.
+    CotpDataSequenceNonZero,
+    /// A session PDU has a parameter that is not known.
+    SessionUnknownParameter {
+        /// The code of the parameter.
+        code: u8,
+    },
+    /// The parameters of a session PDU are not in ascending order of their codes.
+    SessionParameterOrder,
+    /// The user data of a session CONNECT is longer than 512 octets.
+    SessionUserDataOver512,
+    /// A PDU has a field that is not known.
+    UnknownField {
+        /// The layer of the PDU.
+        layer: Layer,
+        /// The tag number of the field.
+        tag: u32,
+    },
+    /// The decoder has not seen the negotiation of a presentation context, so it assumes the usual
+    /// meaning of the identifier.
+    PresentationContextAssumed {
+        /// The identifier of the context.
+        id: i64,
+    },
+}
+
+impl fmt::Display for Deviation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TpktReservedNonZero => f.write_str("reserved octet of the TPKT is not zero"),
+            Self::CotpTpduSizeNotClass0 { exponent } => {
+                write!(
+                    f,
+                    "TPDU size of 2^{exponent} octets is not permitted in COTP class 0"
+                )
+            }
+            Self::CotpUserDataInConnect => f.write_str("COTP connection PDU has user data"),
+            Self::CotpDataSequenceNonZero => {
+                f.write_str("sequence number of the COTP data PDU is not zero")
+            }
+            Self::SessionUnknownParameter { code } => {
+                write!(f, "unknown session parameter {code}")
+            }
+            Self::SessionParameterOrder => {
+                f.write_str("session parameters are not in ascending order")
+            }
+            Self::SessionUserDataOver512 => {
+                f.write_str("session user data is longer than 512 octets")
+            }
+            Self::UnknownField { layer, tag } => {
+                write!(f, "unknown field with tag {tag} in the {layer} PDU")
+            }
+            Self::PresentationContextAssumed { id } => {
+                write!(
+                    f,
+                    "negotiation of presentation context {id} is not in the input"
+                )
+            }
+        }
+    }
+}
+
+/// A receiver of the deviations that a tolerant decoder finds.
+pub trait DeviationSink {
+    /// Receives one deviation, with the layer that found it and the offset in its input.
+    fn report(&mut self, deviation: Deviation, layer: Layer, offset: usize);
+}
+
+/// Keeps the deviation only, without the layer and the offset.
+impl DeviationSink for Vec<Deviation> {
+    fn report(&mut self, deviation: Deviation, _layer: Layer, _offset: usize) {
+        self.push(deviation);
+    }
+}
+
+/// A sink that drops each event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Discard;
+
+impl DeviationSink for Discard {
+    fn report(&mut self, _deviation: Deviation, _layer: Layer, _offset: usize) {}
+}
+
+/// The settings of one decoder call.
+#[non_exhaustive]
+pub struct DecodeCtx<'c> {
+    /// The mode of the decoder.
+    pub mode: Mode,
+    /// The limits, which apply in both modes.
+    pub limits: &'c Limits,
+    /// The receiver of the deviations.
+    pub sink: &'c mut dyn DeviationSink,
+}
+
+impl<'c> DecodeCtx<'c> {
+    /// Makes a context from its fields.
+    pub fn new(mode: Mode, limits: &'c Limits, sink: &'c mut dyn DeviationSink) -> Self {
+        Self { mode, limits, sink }
+    }
+
+    /// Handles a deviation by the mode.
+    ///
+    /// The tolerant mode reports the deviation to the sink and returns `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// The strict mode returns [`DecodeErrorKind::Rejected`] and reports nothing.
+    pub fn tolerate(
+        &mut self,
+        deviation: Deviation,
+        layer: Layer,
+        offset: usize,
+    ) -> Result<(), DecodeError> {
+        match self.mode {
+            Mode::Strict => Err(DecodeError {
+                kind: DecodeErrorKind::Rejected(deviation),
+                layer,
+                offset,
+            }),
+            Mode::Tolerant => {
+                self.sink.report(deviation, layer, offset);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl fmt::Debug for DecodeCtx<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodeCtx")
+            .field("mode", &self.mode)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tolerate_reports_or_rejects() {
+        let limits = Limits::default();
+        let mut seen = Vec::new();
+        let mut ctx = DecodeCtx::new(Mode::Tolerant, &limits, &mut seen);
+        assert!(
+            ctx.tolerate(Deviation::TpktReservedNonZero, Layer::Tpkt, 1)
+                .is_ok()
+        );
+        assert_eq!(seen, vec![Deviation::TpktReservedNonZero]);
+        let mut none = Discard;
+        let mut ctx = DecodeCtx::new(Mode::Strict, &limits, &mut none);
+        let err = ctx
+            .tolerate(Deviation::TpktReservedNonZero, Layer::Tpkt, 1)
+            .unwrap_err();
+        assert_eq!(
+            err.kind,
+            DecodeErrorKind::Rejected(Deviation::TpktReservedNonZero)
+        );
+        assert_eq!((err.layer, err.offset), (Layer::Tpkt, 1));
+    }
+}
