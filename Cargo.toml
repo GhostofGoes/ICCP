@@ -22,11 +22,17 @@ arithmetic_side_effects = "warn"
 expect_used = "warn"
 indexing_slicing = "warn"
 panic = "warn"
+# An `assert!` in a function that returns `Result` is a hidden panic.
+panic_in_result_fn = "warn"
 string_slice = "warn"
 todo = "warn"
 unimplemented = "warn"
 unreachable = "warn"
 unwrap_used = "warn"
+
+# A public enum can get a new variant without a breaking change only with
+# `#[non_exhaustive]`. A closed set states that with `#[expect]`.
+exhaustive_enums = "warn"
 
 # A library does not write to the output of its host program or stop it.
 dbg_macro = "warn"
@@ -34,7 +40,9 @@ exit = "warn"
 print_stderr = "warn"
 print_stdout = "warn"
 
-# Each unsafe block and each lint exception has a written reason.
+# Each unsafe block and each lint exception has a written reason. An exception
+# uses `#[expect]`, which warns when it is no longer needed.
+allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 multiple_unsafe_ops_per_block = "warn"
 undocumented_unsafe_blocks = "warn"
