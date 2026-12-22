@@ -7,7 +7,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.1.0'
         - 'step-security/harden-runner@v2.24.0'
-        - 'taiki-e/install-action@v2.90.16'
+        - 'taiki-e/install-action@v2.90.17'
     '.github/workflows/codeql.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.5'
@@ -68,8 +68,8 @@ dependencies:
         commit: 'sha1-a0aec960f8e7f7f2a0335a089fb53d28a4bedeab'
         owner_id: 88700172
         repo_id: 422287306
-    'taiki-e/install-action@v2.90.16':
-        ref: 'v2.90.16'
-        commit: 'sha1-ba5e746c23a7afe3397118297613968c6e2d46e6'
+    'taiki-e/install-action@v2.90.17':
+        ref: 'v2.90.17'
+        commit: 'sha1-9f78f439ff4ba5688fff80825994fe9316579347'
         owner_id: 43724913
         repo_id: 442947557
