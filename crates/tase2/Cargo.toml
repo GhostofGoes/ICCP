@@ -22,5 +22,8 @@ cli = []
 [dependencies]
 thiserror = { version = "2", default-features = false }
 
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
 [lints]
 workspace = true

@@ -62,7 +62,8 @@ pub enum DecodeErrorKind {
     #[error("nesting depth is over the limit")]
     DepthExceeded,
     /// A PDU has more elements than
-    /// [`Limits::max_ber_elements`](crate::limits::Limits::max_ber_elements).
+    /// [`Limits::max_ber_elements`](crate::limits::Limits::max_ber_elements), or the scan work goes
+    /// over the limit of the [`Budget`](crate::ber::Budget).
     #[error("number of elements is over the limit")]
     ElementLimit,
     /// A size or a count is over its limit in [`Limits`](crate::limits::Limits).
