@@ -1,0 +1,57 @@
+name: Commits
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Conventional Commit subjects
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - name: Check the commit subjects
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+        # Keep the pattern in sync with the commit-subject hook in prek.toml.
+        run: |
+          pattern='^(feat|fix|perf|docs|style|refactor|test|build|ci|chore|revert)(\([^)]+\))?!?: [^ ].*$'
+          status=0
+          count=0
+          # Each line has the number of parents, a space, and the subject.
+          commits=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/commits" --jq '.[] | "\(.parents | length) \(.commit.message | split("\n")[0] // "")"') || exit "$?"
+          while IFS= read -r line; do
+            count=$((count + 1))
+            parents=${line%% *}
+            subject=${line#* }
+            # a merge commit
+            if (( parents > 1 )); then
+              continue
+            fi
+            if [[ ! "$subject" =~ $pattern ]]; then
+              echo "::error::Commit subject must follow Conventional Commits, e.g. 'fix(cotp): reject a TPDU that is too short': ${subject}"
+              status=1
+            fi
+          done <<< "$commits"
+          # The API returns at most 250 commits.
+          if (( count < COMMITS )); then
+            echo "::error::Tested ${count} of the ${COMMITS} commits of PR #${PR}"
+            status=1
+          fi
+          exit "$status"

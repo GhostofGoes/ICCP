@@ -1,0 +1,115 @@
+# Editor/IDE specific
+*.code-workspace
+.vscode/
+.idea/
+*.suo
+*.sln
+*.sw*
+*~
+
+# OS-specific
+.DS_Store
+Thumbs.db
+
+# Backup/Other files
+*.bak
+*.orig
+*.rej
+*.log
+
+# Rust specific (Cargo.lock is tracked)
+target/
+*.pdb
+*.profraw
+*.profdata
+mutants.out*/
+
+# Fuzzing output
+fuzz/artifacts/
+fuzz/coverage/
+
+# Go specific
+*.test
+*.out
+*.exe
+go.work
+go.work.sum
+
+# Python specific
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+wheels/
+
+# Compiled extension modules and libraries. No binary enters git (decision E14
+# in docs/decisions.md).
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.pyd
+
+# Tool caches
+.rumdl_cache/
+
+# Keys and credentials. Add test certificates with `git add --force`.
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+
+# The IEC and ISO standards are copyrighted. Never commit a copy.
+*.pdf
+
+# ==========================================
+# AI coding assistants and editors
+# ==========================================
+# AGENTS.md is meant to be tracked; do not add it here.
+
+# Aider
+.aider*
+
+# Claude Code
+.claude/
+.claudecode/
+
+# Cline / Roo Cline
+.cline/
+.roocline/
+cline_tasks/
+
+# Codex and OpenCode
+.codex/
+.opencode/
+.opencode-workspace
+*.opencode-workspace
+codex_config.*
+opencode_config.*
+
+# Cursor
+.cursor/
+.cursorrules
+cursor_mcp.json
+
+# GitHub Copilot
+.github/copilot-instructions.md
+
+# Open Interpreter
+.interpreter/
+
+# Windsurf
+.windsurf/
+.windsurfrules

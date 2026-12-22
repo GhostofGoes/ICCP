@@ -1,0 +1,37 @@
+{
+    "name": "tase2",
+    "build": {
+        "dockerfile": "Dockerfile"
+    },
+    "features": {
+        "ghcr.io/devcontainers/features/rust:1": {
+            "version": "latest",
+            "profile": "minimal",
+            "components": "none"
+        },
+        "ghcr.io/devcontainers/features/go:1": {
+            "version": "1.27",
+            "installGoTools": false
+        },
+        "ghcr.io/devcontainers/features/python:1": {
+            "version": "3.12",
+            "installTools": false
+        }
+    },
+    "remoteUser": "vscode",
+    "mounts": [
+        "source=tase2-target-${devcontainerId},target=/cargo-target,type=volume"
+    ],
+    "onCreateCommand": "sudo chown vscode:vscode /cargo-target && make install-dev && rustup component add rust-src && rustup target add \"$(uname -m)-unknown-linux-musl\"",
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "rust-lang.rust-analyzer",
+                "tamasfe.even-better-toml",
+                "golang.go",
+                "ms-python.python",
+                "EditorConfig.EditorConfig"
+            ]
+        }
+    }
+}

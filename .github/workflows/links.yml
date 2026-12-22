@@ -1,0 +1,52 @@
+name: Links
+
+on:
+  # The check sends a request to each linked site, so it runs once a week and
+  # on request, not on each push.
+  schedule:
+    - cron: '37 6 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  # Keep the version and the SHA-256 of its Linux archive together.
+  LYCHEE_VERSION: '0.24.2'
+  LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+
+jobs:
+  lychee:
+    name: Link check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install lychee
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=lychee-x86_64-unknown-linux-gnu.tar.gz
+          gh release download "lychee-v${LYCHEE_VERSION}" --repo lycheeverse/lychee --pattern "$archive" --dir "$RUNNER_TEMP"
+          echo "${LYCHEE_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "$RUNNER_TEMP"
+          install -D "${RUNNER_TEMP}/lychee-x86_64-unknown-linux-gnu/lychee" "$HOME/.local/bin/lychee"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install prek
+        run: make install-prek
+      - name: Check the links in the documents
+        env:
+          # If a request to github.com fails, lychee asks the GitHub API with
+          # this token. GitHub limits requests that have no token.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make links

@@ -1,0 +1,73 @@
+# prek configuration of the Go module. prek finds this file from the root
+# prek.toml (workspace mode) and runs these hooks in this folder, where
+# golangci-lint finds go.mod and .golangci.yml.
+#:schema https://www.schemastore.org/prek.json
+
+minimum_prek_version = "0.6.2"
+# The Go version of go.mod. golangci-lint must build with a toolchain that is
+# not older than that version, and a much newer toolchain can break its build.
+default_language_version.golang = "1.27"
+# The hooks must not depend on the GOFLAGS of the user. With `-mod=vendor`,
+# for example, the build of golangci-lint fails.
+default_env = { GOFLAGS = "-mod=readonly" }
+
+# A nested project does not inherit the settings of the root prek.toml.
+[update]
+cooldown_days = 14
+exclude_tags = ["*-{alpha,beta,rc}*"]
+freeze = true
+
+# See the root prek.toml for the order of the levels.
+[priorities]
+format = 4
+lint = 5
+
+# The license line of each Go file. The hook changes no file. The goheader
+# linter is not used for this: its fix replaces the first comment of a file.
+[[repos]]
+repo = "builtin"
+
+[[repos.hooks]]
+id = "require-pattern"
+name = "license line at the start of each Go file"
+args = ["--multiline", '\A// SPDX-License-Identifier: GPL-3\.0-or-later\n']
+types = ["go"]
+priority = "lint"
+
+# go.mod and go.sum must be tidy. The hook changes no file.
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "go-mod-tidy"
+name = "go.mod and go.sum are tidy"
+entry = "go mod tidy -diff"
+language = "golang"
+files = '(\.go|^go\.(mod|sum))$'
+pass_filenames = false
+priority = "lint"
+
+# Go: golangci-lint formats and lints. Settings are in .golangci.yml. Keep the
+# version in sync with GOLANGCI_LINT_VERSION in the Makefile of this folder.
+[[repos]]
+repo = "https://github.com/golangci/golangci-lint"
+rev = "25c5369a93aacb8cccea0d46e1569ca4a194564d"  # frozen: v2.15.0
+
+[[repos.hooks]]
+id = "golangci-lint-fmt"
+args = ["-c", ".golangci.yml"]
+stage_fixed = true
+groups = ["fix"]
+priority = "format"
+
+# The -full hook lints the whole module. The plain hook reports only on the
+# changed files, which breaks linters that need the whole package.
+[[repos.hooks]]
+id = "golangci-lint-full"
+args = ["-c", ".golangci.yml", "--fix"]
+groups = ["fix"]
+priority = "lint"
+
+[[repos.hooks]]
+id = "golangci-lint-config-verify"
+priority = "lint"

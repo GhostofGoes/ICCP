@@ -1,0 +1,78 @@
+name: "Bug Report"
+description: "Describe a bug, error, unexpected behavior, or other problem"
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        **Do not report security vulnerabilities here.** See the
+        [Security Policy](https://github.com/GhostofGoes/ICCP/security/policy) instead.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: >-
+        A clear and concise description of what the bug is.
+        What did you expect to happen, and what actually happened?
+      placeholder: "Describe the bug here..."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: >-
+        The release version or the commit.
+        **The word "latest" is not allowed** (e.g., 'latest', 'latest on main').
+      placeholder: "main (commit 2d4fdcc)"
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      description: "The language that you use the library from."
+      options:
+        - Rust
+        - Go
+        - Python
+        - Other / N/A
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: "The operating system, its version, and the processor architecture."
+      placeholder: "e.g., Ubuntu 24.04 x86_64, macOS 26 arm64, Windows 11 x64, Alpine 3.22 aarch64 (musl)"
+    validations:
+      required: true
+  - type: input
+    id: peer
+    attributes:
+      label: Peer
+      description: "The ICCP software at the other end of the connection, if applicable."
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: "Clear and concise list of steps, or a minimal program, to reproduce the bug."
+      placeholder: "1. Step one\n2. Step two\n3. See the error"
+  - type: textarea
+    id: context
+    attributes:
+      label: Logs and Additional Context
+      description: >-
+        Add logs, error messages, or related issues/PRs.
+        Attach packet captures only from a test network, never from a real system.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      description: "Please confirm the following before submitting your issue."
+      options:
+        - label: "I have included no proprietary/sensitive information in my issue."
+          required: true
+        - label: "I have searched the existing issues and believe this is not a duplicate."
+          required: true

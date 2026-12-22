@@ -1,0 +1,71 @@
+name: Release
+
+# Releases with Releasaurus (see releasaurus.toml). Each push to main opens or
+# updates a release pull request that names the next version and adds its
+# changes to CHANGELOG.md. A merge of that pull request tags the release and
+# publishes its notes.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Show what would be released without changing anything
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One run at a time, and a new push waits for the run before it. A cancelled
+# run can leave a release with a tag and no GitHub release.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  releasaurus:
+    name: Release
+    # Forks don't release, but can preview with a dry run.
+    if: github.repository_owner == 'GhostofGoes' || inputs.dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The repository setting "Allow GitHub Actions to create and approve pull
+    # requests" must be on. Without it, `release-pr` cannot open the pull request.
+    permissions:
+      contents: write  # the release branch, the tag, and the GitHub release
+      issues: write  # the labels of the release pull request
+      pull-requests: write  # the release pull request
+    env:
+      DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      # Releasaurus reads the repository through the GitHub API, so the job
+      # needs no checkout.
+      #
+      # `release` runs first. It tags a release pull request that was merged,
+      # and `release-pr` stops if such a pull request has no tag yet.
+      - name: Tag and publish a merged release PR
+        uses: robgonnella/releasaurus/action@v1.4.1
+        with:
+          command: release
+          command_args: >-
+            --forge github
+            --repo ${{ github.server_url }}/${{ github.repository }}
+            ${{ env.DRY_RUN }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Open or update the release PR
+        uses: robgonnella/releasaurus/action@v1.4.1
+        with:
+          command: release-pr
+          command_args: >-
+            --forge github
+            --repo ${{ github.server_url }}/${{ github.repository }}
+            ${{ env.DRY_RUN }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

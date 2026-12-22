@@ -1,0 +1,5 @@
+# CI and the Makefile use these aliases, so the same command also works on
+# Windows, where Make is often not installed.
+[alias]
+lint = "clippy --workspace --all-targets --all-features --locked -- --deny warnings"
+test-all = "test --workspace --all-features --locked"

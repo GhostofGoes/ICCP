@@ -1,0 +1,98 @@
+name: Lint
+
+on:
+  # Branches other than main run through pull_request only, so a push to an
+  # open pull request starts one run, not two. workflow_dispatch runs a
+  # branch that has no pull request.
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in sync with go/go.mod.
+  GO_VERSION: '1.27'
+
+jobs:
+  actions-lock:
+    name: Actions lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # Runs `gh actions-lock --verify`: every `uses:` has a lockfile entry, and
+      # each locked commit is still the commit of its tag.
+      - uses: github/gh-actions-lock@verify/v0.5.1
+
+  prek:
+    name: prek
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          # On a pull request, the no-changelog-edit hook compares the merge
+          # commit with its first parent, so it needs two commits.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        id: python
+        with:
+          python-version: '3.12'
+      # The Go hooks build with this toolchain, so prek downloads none.
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install the Rust toolchain
+        # the cargo-fmt hook uses the toolchain of rust-toolchain.toml
+        run: rustup toolchain install
+      # Only main saves this cache, so pull requests do not fill the cache quota.
+      - name: Restore prek cache
+        uses: actions/cache/restore@v6.1.0
+        id: prek-cache
+        with:
+          path: ~/.cache/prek
+          key: prek-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('prek.toml', 'go/prek.toml') }}
+          restore-keys: prek-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-
+      - name: Install prek
+        run: |
+          make install-prek
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # --full also fetches each hook repository and checks each hook id and
+      # each hook setting.
+      - name: Validate prek config
+        run: prek validate-config --full prek.toml go/prek.toml
+      - name: Run prek
+        env:
+          # ci.yml runs Clippy on each platform.
+          PREK_SKIP: cargo-clippy
+        run: make check
+      - name: Scan the tree for secrets
+        # also after a hook failure, so that one run reports both results
+        if: ${{ !cancelled() }}
+        run: prek run --all-files --hook-stage manual gitleaks-tree
+      - name: Save prek cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.prek-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ~/.cache/prek
+          key: ${{ steps.prek-cache.outputs.cache-primary-key }}

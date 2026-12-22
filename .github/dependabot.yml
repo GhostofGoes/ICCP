@@ -1,0 +1,93 @@
+version: 2
+
+# One monthly PR per group
+multi-ecosystem-groups:
+  github-actions:
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    # The branch-name hook in prek.toml rejects '/', Dependabot's default separator.
+    pull-request-branch-name:
+      separator: '-'
+  cargo:
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    pull-request-branch-name:
+      separator: '-'
+  rust-toolchain:
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    pull-request-branch-name:
+      separator: '-'
+  gomod:
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    pull-request-branch-name:
+      separator: '-'
+  devcontainer:
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    pull-request-branch-name:
+      separator: '-'
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    patterns: ['*']
+    multi-ecosystem-group: github-actions
+    cooldown:
+      default-days: 14
+
+  - package-ecosystem: cargo
+    directory: /
+    patterns: ['*']
+    multi-ecosystem-group: cargo
+    cooldown:
+      default-days: 14
+
+  # The version in rust-toolchain.toml. The minimum version, `rust-version` in
+  # Cargo.toml, does not change with it.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    patterns: ['*']
+    multi-ecosystem-group: rust-toolchain
+    cooldown:
+      default-days: 14
+
+  # The Go module of the binding.
+  - package-ecosystem: gomod
+    directory: /go
+    patterns: ['*']
+    multi-ecosystem-group: gomod
+    cooldown:
+      default-days: 14
+
+  # The features in .devcontainer/devcontainer.json and its lockfile.
+  - package-ecosystem: devcontainers
+    directory: /
+    patterns: ['*']
+    multi-ecosystem-group: devcontainer
+    cooldown:
+      default-days: 14
+
+  # The base image in .devcontainer/Dockerfile.
+  - package-ecosystem: docker
+    directory: /.devcontainer
+    patterns: ['*']
+    multi-ecosystem-group: devcontainer
+    cooldown:
+      default-days: 14

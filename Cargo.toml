@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# The oldest supported Rust version. The `msrv` job in CI checks it.
+rust-version = "1.100"
+repository = "https://github.com/GhostofGoes/ICCP"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Each crate opts in with `[lints] workspace = true`. The levels are "warn" so
+# that a local build continues; `cargo lint` and CI deny all warnings.
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+# The input comes from the network and is not trusted. Bad input must give an
+# error, not a panic or a wrong number.
+arithmetic_side_effects = "warn"
+expect_used = "warn"
+indexing_slicing = "warn"
+panic = "warn"
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+unwrap_used = "warn"
+
+# A library does not write to the output of its host program or stop it.
+dbg_macro = "warn"
+exit = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+
+# Each unsafe block and each lint exception has a written reason.
+allow_attributes_without_reason = "warn"
+multiple_unsafe_ops_per_block = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+# A crate that needs no unsafe code also sets `#![forbid(unsafe_code)]`. This
+# level is "deny" and not "forbid" because the FFI crates must be able to allow it.
+unsafe_code = "deny"
+unused_qualifications = "warn"
+
+[profile.release]
+# A length or offset that overflows must not wrap to a wrong value in the
+# release libraries. This is the second check after `arithmetic_side_effects`.
+overflow-checks = true

@@ -1,0 +1,58 @@
+# LF on every platform, also on Windows with core.autocrlf=true. Files that
+# tests compare byte for byte are then the same everywhere.
+* text=auto eol=lf
+
+# Languages
+*.rs            text eol=lf diff=rust
+*.go            text eol=lf diff=golang
+*.py            text eol=lf diff=python
+*.pyi           text eol=lf diff=python
+*.c             text eol=lf diff=cpp
+*.h             text eol=lf diff=cpp
+*.md            text eol=lf diff=markdown
+*.toml          text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+*.json          text eol=lf
+Makefile        text eol=lf
+*.mk            text eol=lf
+
+# POSIX
+*.sh            text eol=lf
+*.bash          text eol=lf
+
+# Windows
+*.ps1           text eol=crlf
+*.bat           text eol=crlf
+*.cmd           text eol=crlf
+
+# Lockfiles and generated files
+Cargo.lock      text eol=lf linguist-generated
+go.sum          text eol=lf linguist-generated
+uv.lock         text eol=lf linguist-generated
+.github/workflows/actions.lock text eol=lf linguist-generated
+
+# Protocol data
+*.pcap          binary
+*.pcapng        binary
+*.gz            binary
+*.bin           binary
+*.ber           binary
+*.der           binary
+
+# Compiled libraries
+*.a             binary
+*.lib           binary
+*.so            binary
+*.dylib         binary
+*.dll           binary
+*.pyd           binary
+
+# Graphics and documents
+*.png           binary
+*.jpg           binary
+*.jpeg          binary
+*.gif           binary
+*.ico           binary
+*.pdf           binary
+*.svg           text eol=lf

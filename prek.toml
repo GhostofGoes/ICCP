@@ -1,0 +1,406 @@
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+# Run manually: prek run --all-files
+#:schema https://www.schemastore.org/prek.json
+
+minimum_prek_version = "0.6.2"
+default_language_version.python = "3.12"
+# The Go version of go/go.mod, which is the minimum of the project. The Go
+# hooks (actionlint, editorconfig-checker, gitleaks) build with it. A much newer
+# toolchain can break the build of a hook.
+default_language_version.golang = "1.27"
+# The Go hooks must not depend on the GOFLAGS of the user. With `-mod=vendor`,
+# for example, their build fails.
+default_env = { GOFLAGS = "-mod=readonly" }
+
+# `prek install` installs these Git hooks. commit-subject runs at the
+# commit-msg stage, so the commit-msg hook must be installed too.
+default_install_hook_types = ["pre-commit", "commit-msg"]
+
+# `prek update` uses only tags that are at least 14 days old, ignores
+# pre-release tags, and pins each tag to its commit.
+[update]
+cooldown_days = 14
+exclude_tags = ["*-{alpha,beta,rc}*"]
+freeze = true
+
+# All hooks at the same priority level will run *concurrently* (in parallel),
+# and hooks with a lower priority will run before hooks with a higher priority.
+# See: https://prek.j178.dev/proposals/concurrency
+#
+# Each hook that modifies files has its own level, so no two of them write the
+# same file at the same time, and they all finish before any check reads files.
+#   fix-bom:        remove byte order markers
+#   fix-whitespace: remove trailing whitespace
+#   fix-eof:        end files with exactly one newline
+#   fix-workflows:  zizmor fixes for GitHub Actions workflows
+#   format:         language formatters (cargo fmt, rumdl fmt, tombi)
+#   lint:           hooks that don't modify files
+#
+# Hooks that modify files are also in the `fix` group. To apply only the fixes:
+#   prek run --all-files --group fix
+#
+# A formatter with `stage_fixed` adds its fixes to the commit during a plain
+# `git commit`. A manual run, `git commit -a`, a commit of named paths, and a
+# commit that completes a merge leave the fixes in the working tree. zizmor does not have it,
+# because its fixes change what a workflow does, and they need a review.
+[priorities]
+fix-bom = 0
+fix-whitespace = 1
+fix-eof = 2
+fix-workflows = 3
+format = 4
+lint = 5
+
+# Rust: rustfmt and Clippy, from the toolchain in rust-toolchain.toml
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "cargo-fmt"
+name = "cargo fmt"
+entry = "cargo fmt --all"
+language = "system"
+types = ["rust"]
+pass_filenames = false
+stage_fixed = true
+groups = ["fix"]
+priority = "format"
+
+[[repos.hooks]]
+id = "cargo-clippy"
+name = "cargo clippy (cargo lint)"
+entry = "cargo lint"
+language = "system"
+files = '(\.rs|(^|/)Cargo\.(toml|lock)|^(clippy|rust-toolchain)\.toml|^\.cargo/config\.toml)$'
+pass_filenames = false
+priority = "lint"
+
+# Releasaurus writes CHANGELOG.md. The hook fails a local commit or a pull
+# request that edits the file by hand.
+[[repos.hooks]]
+id = "no-changelog-edit"
+name = "do not edit CHANGELOG.md (Releasaurus writes it)"
+entry = "scripts/check-changelog.sh"
+language = "system"
+pass_filenames = false
+always_run = true
+priority = "lint"
+
+# Links: lychee checks the links in the documents. It sends a request to each
+# linked site, so it runs only on request and in the weekly Links workflow:
+#   make links
+# It needs lychee on PATH (https://lychee.cli.rs). Its options are here:
+#   --accept         a site that blocks robots answers 403. A redirect (3xx)
+#                    passes, because lychee does not follow it.
+#   --max-redirects  0: a redirect can lead to a site that --exclude names
+#   --exclude        no request goes to a link under these country domains
+[[repos.hooks]]
+id = "lychee"
+name = "check the links in the documents"
+entry = "lychee"
+language = "system"
+args = [
+    "--no-progress",
+    "--max-retries",
+    "3",
+    "--timeout",
+    "30",
+    "--max-concurrency",
+    "8",
+    "--accept",
+    "100..=103,200..=399,403",
+    "--max-redirects",
+    "0",
+    "--exclude-all-private",
+    "--exclude",
+    '^https?://[^/]+\.(cn|ru|ir)(:[0-9]+)?(/|$)',
+]
+types = ["markdown"]
+stages = ["manual"]
+require_serial = true
+priority = "lint"
+
+# Linting of GitHub Actions workflows for security issues
+# https://docs.zizmor.sh/audits/
+[[repos]]
+repo = "https://github.com/zizmorcore/zizmor-pre-commit"
+rev = "c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8"  # frozen: v1.33.1
+
+[[repos.hooks]]
+id = "zizmor"
+args = ["--no-progress", "--fix"]
+groups = ["fix"]
+priority = "fix-workflows"
+
+# Linting of GitHub Actions workflows for correctness (expressions, job
+# dependencies, action inputs); zizmor above covers security.
+[[repos]]
+repo = "https://github.com/rhysd/actionlint"
+rev = "914e7df21a07ef503a81201c76d2b11c789d3fca"  # frozen: v1.7.12
+
+[[repos.hooks]]
+id = "actionlint"
+priority = "lint"
+
+# EditorConfig: check that files follow .editorconfig
+[[repos]]
+repo = "https://github.com/editorconfig-checker/editorconfig-checker"
+rev = "0adfdb012938ada0cf563a40f2fceaf9466290ca"  # frozen: v4.0.2
+
+[[repos.hooks]]
+id = "editorconfig-checker"
+alias = "ec"
+args = ["-disable-indent-size"]
+# Cargo and Releasaurus write Cargo.lock and CHANGELOG.md.
+exclude = '^LICENSE$|^Cargo\.lock$|^CHANGELOG\.md$|\.(ber|bin|der|gz|pcap|pcapng)$'
+priority = "lint"
+
+# Spell checking
+[[repos]]
+repo = "https://github.com/codespell-project/codespell"
+rev = "57b21406f092110c18776e39b0bda50d37c945c8"  # frozen: v2.4.3
+
+[[repos.hooks]]
+id = "codespell"
+# aare, pres, and vas are abbreviations in ACSE, Presentation, and MMS.
+args = ["--ignore-words-list", "aare,ot,pres,ser,vas", "--skip", "*.lock,*.svg,LICENSE"]
+# The research notes cite titles and names in several languages. Releasaurus
+# writes CHANGELOG.md from the commit subjects.
+exclude = '^docs/research/|^CHANGELOG\.md$'
+priority = "lint"
+
+# Shell: ShellCheck (checks shell scripts for common issues)
+# shellcheck-py downloads the ShellCheck binary with pip. The standard
+# pre-commit hook of ShellCheck needs Docker.
+[[repos]]
+repo = "https://github.com/shellcheck-py/shellcheck-py"
+rev = "a6564f5d57444e123433a5c9af733e3975c77229"  # frozen: v0.11.0.1-1
+
+[[repos.hooks]]
+id = "shellcheck"
+priority = "lint"
+
+# Markdown: rumdl. The arguments disable these rules:
+#   MD013 line length
+#   MD024 multiple headings with the same content
+#   MD033 inline HTML
+#   MD041 first line heading
+# Releasaurus writes CHANGELOG.md, so the hooks do not check it. --no-config
+# keeps a rumdl configuration file of the user out of the result.
+[[repos]]
+repo = "https://github.com/rvben/rumdl-pre-commit"
+rev = "f7e6fa466cc81d217cebd9725d3cabd2a98b9cf7"  # frozen: v0.4.0
+
+[[repos.hooks]]
+id = "rumdl-fmt"
+args = ["--no-config", "--disable", "MD013,MD024,MD033,MD041"]
+exclude = '^CHANGELOG\.md$'
+stage_fixed = true
+groups = ["fix"]
+priority = "format"
+
+[[repos.hooks]]
+id = "rumdl-check"
+args = ["--no-config", "--disable", "MD013,MD024,MD033,MD041"]
+exclude = '^CHANGELOG\.md$'
+priority = "lint"
+
+# Dockerfile: hadolint
+# hadolint-py downloads the hadolint binary with pip. The hooks of hadolint
+# itself need an installed hadolint or Docker.
+[[repos]]
+repo = "https://github.com/AleksaC/hadolint-py"
+rev = "6e7504451511eaeb62a3e7f14d63b0296cbf86eb"  # frozen: v2.15.1
+
+[[repos.hooks]]
+id = "hadolint"
+# DL3008: a development image is rebuilt often, so a version pin for each apt
+# package is not practical.
+args = ["--ignore", "DL3008"]
+priority = "lint"
+
+# TOML: tombi formats and lints the TOML files. Settings are in
+# .config/tombi.toml. tombi checks a file against its JSON Schema, and it puts
+# keys in the order of the schema (for example in Cargo.toml). It downloads the
+# schemas from schemastore.org and keeps them for 7 days. With no network and
+# no stored schemas, both hooks fail: set PREK_SKIP=tombi-format,tombi-lint.
+[[repos]]
+repo = "https://github.com/tombi-toml/tombi-pre-commit"
+rev = "26cd0bb1497f53caf41ea4990acfca823d866cef"  # frozen: v1.11.4
+
+[[repos.hooks]]
+id = "tombi-format"
+args = ["--cache-ttl", "604800"]
+stage_fixed = true
+groups = ["fix"]
+priority = "format"
+
+[[repos.hooks]]
+id = "tombi-lint"
+args = ["--cache-ttl", "604800"]
+priority = "lint"
+
+# YAML: yamllint
+[[repos]]
+repo = "https://github.com/adrienverge/yamllint.git"
+rev = "cba56bcde1fdd01c1deb3f945e69764c291a6530"  # frozen: v1.38.0
+
+[[repos.hooks]]
+id = "yamllint"
+args = ["--strict", "--config-file=.yamllint.yml"]
+priority = "lint"
+
+# Secrets
+[[repos]]
+repo = "https://github.com/gitleaks/gitleaks"
+rev = "83d9cd684c87d95d656c1458ef04895a7f1cbd8e"  # frozen: v8.30.1
+
+# Scans only the staged changes, so it finds nothing in a clean checkout.
+[[repos.hooks]]
+id = "gitleaks"
+priority = "lint"
+
+# Scans the whole tree. lint.yml runs it:
+#   prek run --all-files --hook-stage manual gitleaks-tree
+[[repos.hooks]]
+id = "gitleaks"
+alias = "gitleaks-tree"
+name = "Detect hardcoded secrets in the whole tree"
+entry = "gitleaks dir --redact --verbose ."
+stages = ["manual"]
+priority = "lint"
+
+# Conventional Commits subjects. Keep the types and the pattern in sync with
+# .github/workflows/commits.yml.
+[[repos]]
+repo = "local"
+
+# The first group skips the blank lines and comments that Git removes. CI skips
+# merge commits, so the default subject of a Git merge passes here.
+[[repos.hooks]]
+id = "commit-subject"
+name = "commit subject, for example 'fix(cotp): reject a short TPDU'"
+entry = '''\A((#[^\n]*|[ \t]*)\n)*((feat|fix|perf|docs|style|refactor|test|build|ci|chore|revert)(\([^)\n]+\))?!?: [^ \n]|Merge (remote-tracking )?(branch(es)?|tags?|commits?) ')'''
+language = "pygrep"
+args = ["--negate", "--multiline"]
+stages = ["commit-msg"]
+
+# General checks built into prek
+[[repos]]
+repo = "builtin"
+
+[[repos.hooks]]
+id = "fix-byte-order-marker"
+stage_fixed = true
+groups = ["fix"]
+priority = "fix-bom"
+
+[[repos.hooks]]
+id = "trailing-whitespace"
+args = ["--markdown-linebreak-ext=md"]
+# The hook can take a short binary fixture for text and change its bytes.
+exclude = '^LICENSE$|^CHANGELOG\.md$|\.(ber|bin|der|gz|pcap|pcapng)$'
+stage_fixed = true
+groups = ["fix"]
+priority = "fix-whitespace"
+
+[[repos.hooks]]
+id = "end-of-file-fixer"
+exclude = '^LICENSE$|^CHANGELOG\.md$|\.(ber|bin|der|gz|pcap|pcapng)$'
+stage_fixed = true
+groups = ["fix"]
+priority = "fix-eof"
+
+[[repos.hooks]]
+id = "mixed-line-ending"
+args = ["--fix=no"]
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-yaml"
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-toml"
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-json"
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-merge-conflict"
+args = ["--assume-in-merge"]
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-case-conflict"
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-illegal-windows-names"
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-added-large-files"
+args = ["--enforce-all"]
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-executables-have-shebangs"
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-shebang-scripts-are-executable"
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-symlinks"
+priority = "lint"
+
+[[repos.hooks]]
+id = "detect-private-key"
+priority = "lint"
+
+# Leftovers from merges, patches, editors, and macOS Finder. A PDF can be a copy
+# of a standard, and .gitignore does not match the name `*.PDF` on Linux.
+[[repos.hooks]]
+id = "deny-filename-pattern"
+name = "deny temporary files, backup files, and PDF files"
+args = ['\.(orig|rej|swp)$', "~$", '^\.DS_Store$', '(?i)\.pdf$']
+priority = "lint"
+
+# CONTRIBUTING.md requires this line. go/prek.toml has the same hook for Go.
+[[repos.hooks]]
+id = "require-pattern"
+name = "license line at the start of each Rust file"
+args = ["--multiline", '\A// SPDX-License-Identifier: GPL-3\.0-or-later\n']
+types = ["rust"]
+priority = "lint"
+
+[[repos.hooks]]
+id = "deny-pattern"
+name = "deny do-not-merge markers"
+args = ['\bDO NOT (MERGE|COMMIT)\b', '\bNOCOMMIT\b']
+exclude = '^prek\.toml$'
+priority = "lint"
+
+[[repos.hooks]]
+id = "check-vcs-permalinks"
+description = "Ensures that links to vcs websites are permalinks"
+priority = "lint"
+
+# With no `--branch`, the hook blocks main and master. The empty name blocks no
+# branch: the maintainer commits directly to main.
+[[repos.hooks]]
+id = "no-commit-to-branch"
+name = "branch name validation"
+description = "Prevent committing to a branch whose name has a character other than letters, digits, hyphens, and underscores"
+args = [
+    "--branch",
+    "",
+    "--pattern",
+    '.*[^\w-].*',
+]
+priority = "lint"

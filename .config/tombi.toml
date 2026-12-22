@@ -1,0 +1,6 @@
+# Settings of tombi, the TOML formatter and linter (https://tombi-toml.github.io/tombi/).
+# The file is in .config/ to keep the root of the repository small.
+
+[format.rules]
+# As in .editorconfig.
+indent-width = 4

@@ -1,0 +1,72 @@
+# Configuration of Releasaurus, the release tool. See https://releasaurus.rgon.io
+# The Release workflow runs it on each push to main. To see the next release
+# with no change to the repository:
+#   releasaurus release-pr --forge local --repo .
+
+[repository]
+# The first commit of the repository, which has no Conventional Commits type.
+skip_shas = ["2d4fdcc"]
+
+[defaults.changelog]
+# A stable release also lists the changes of its pre-releases. This needs an
+# earlier stable release, so the first stable release does not list them.
+aggregate_prereleases = true
+# A shorter template than the default, with a level 2 heading for a release. It
+# omits the body of a breaking commit and the [**breaking**] marker. It does not
+# read `include_author` or `include_pr_link`.
+body = '''## [{{ version }}]({% if tag_compare_link %}{{ tag_compare_link }}{% else %}{{ link }}{% endif %}) - {{ timestamp | date(format="%Y-%m-%d") }}
+{% for group, commits in commits | filter(attribute="merge_commit", value=false) | sort(attribute="group") | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.title }} ([{{ commit.short_id }}]({{ commit.link }}))
+{% if commit.breaking_description -%}
+{% for line in commit.breaking_description | split(pat="\n") %}  > {{ line }}
+{% endfor -%}
+{% endif -%}
+{% endfor -%}
+{% endfor %}'''
+
+# Before version 1.0, a breaking change raises the minor version, or only the
+# pre-release number during pre-releases. For version 1.0, remove this line.
+# The next breaking change after a stable release then gives version 1.0.0.
+[defaults.versioning]
+breaking_always_increment_major = false
+
+# Each release is a pre-release until the first public release. For that release,
+# remove this table in a commit that causes a release, for example a `build:`
+# commit. A `chore:` commit does not cause one.
+[defaults.versioning.prerelease]
+suffix = "alpha"
+strategy = "versioned"
+
+# A commit of a skipped type is not in the changelog and does not cause a release,
+# unless it is a breaking change. The types that stay are ones a user can notice.
+# A commit whose subject has no type goes to "Other changes". A merge commit, or a
+# subject that starts with a skipped type, such as "docker" (doc), is left out.
+[defaults.versioning.named_parsers]
+breaking.title = "Breaking changes"
+feature.title = "Features"
+fix.title = "Bug fixes"
+revert.title = "Reverts"
+performance.title = "Performance"
+miscellaneous.title = "Other changes"
+refactor.skip = true
+documentation.skip = true
+style.skip = true
+test.skip = true
+chore.skip = true
+ci.skip = true
+
+# One package, so that the crates share one version, one tag, and one changelog.
+# List each crate of the workspace in `sub_packages`, but not a crate with the
+# name `tase2`: names must be unique, and the package already updates it. The
+# tool then also updates the version of each listed crate in Cargo.lock.
+[[package]]
+name = "tase2"
+path = "."
+tag_prefix = "v"
+release_type = "rust"
+sub_packages = [
+    { name = "placeholder", path = "crates/placeholder", release_type = "rust" },
+]
