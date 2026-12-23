@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn a_decode_error_names_the_layer_the_offset_and_the_deviation() {
-        let deviation = Deviation::SessionUnknownParameter { code: 7 };
+        let deviation = Deviation::SessionParameterNotPermitted { code: 7 };
         let err = DecodeError {
             kind: DecodeErrorKind::Rejected(deviation),
             layer: Layer::Session,
@@ -124,7 +124,7 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "session error at offset 3: strict mode rejected a deviation: \
-             unknown session parameter 7"
+             session parameter 7 is not permitted at this position"
         );
     }
 }

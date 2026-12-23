@@ -46,8 +46,11 @@ pub enum Deviation {
         /// The code of the parameter.
         code: u8,
     },
-    /// A session PDU has a parameter that is not known.
-    SessionUnknownParameter {
+    /// A length in a session PDU has the form with three octets, but one octet is sufficient.
+    SessionLengthNotShortest,
+    /// A session PDU has a parameter that X.225 defines, but not for this PDU or not for this
+    /// position in the PDU.
+    SessionParameterNotPermitted {
         /// The code of the parameter.
         code: u8,
     },
@@ -93,8 +96,14 @@ impl fmt::Display for Deviation {
                     "unknown parameter {code:#04X} in the COTP connection confirm"
                 )
             }
-            Self::SessionUnknownParameter { code } => {
-                write!(f, "unknown session parameter {code}")
+            Self::SessionLengthNotShortest => {
+                f.write_str("session length is not in its shortest form")
+            }
+            Self::SessionParameterNotPermitted { code } => {
+                write!(
+                    f,
+                    "session parameter {code} is not permitted at this position"
+                )
             }
             Self::SessionParameterOrder => {
                 f.write_str("session parameters are not in ascending order")
