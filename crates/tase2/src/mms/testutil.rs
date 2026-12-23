@@ -2,11 +2,202 @@
 
 //! Helpers that the tests of the MMS modules share.
 
+use std::fmt::Debug;
+
 use proptest::collection::{SizeRange, vec};
 use proptest::prelude::*;
 
-use crate::ber::Writer;
-use crate::error::EncodeError;
+use super::name::{Identifier, ObjectName};
+use super::{DecodeItem, error};
+use crate::ber::{Budget, Reader, Writer};
+use crate::dialect::{DecodeCtx, Deviation, DeviationSink, Mode};
+use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
+use crate::limits::Limits;
+
+pub(super) const LIMITS: Limits = Limits::new();
+
+pub(super) const MODES: [Mode; 2] = [Mode::Strict, Mode::Tolerant];
+
+/// The deviations that a decoder reported, with their offsets.
+type Deviations = Vec<(Deviation, usize)>;
+
+/// A function that decodes the whole input or its first element.
+type Decode<'a, T> = fn(&'a [u8], &mut DecodeCtx<'_>) -> Result<T, DecodeError>;
+
+#[derive(Default)]
+struct Seen(Deviations);
+
+impl DeviationSink for Seen {
+    fn report(&mut self, deviation: Deviation, layer: Layer, offset: usize) {
+        assert_eq!(layer, Layer::Mms);
+        self.0.push((deviation, offset));
+    }
+}
+
+/// Returns the result of a decoder, and the deviations that it reported.
+pub(super) fn run<'a, T>(
+    decode: Decode<'a, T>,
+    mode: Mode,
+    limits: &Limits,
+    input: &'a [u8],
+) -> (Result<T, DecodeError>, Deviations) {
+    let mut seen = Seen::default();
+    let result = decode(input, &mut DecodeCtx::new(mode, limits, &mut seen));
+    (result, seen.0)
+}
+
+/// Decodes the first element of the input.
+pub(super) fn decode_first<'a, T>(
+    decode: DecodeItem<'a, T>,
+    input: &'a [u8],
+    ctx: &mut DecodeCtx<'_>,
+) -> Result<T, DecodeError> {
+    let budget = Budget::new(ctx.limits);
+    let mut reader = Reader::new(input, &budget);
+    let first = reader.read()?;
+    decode(&first, &reader, ctx)
+}
+
+/// Asserts that both modes give this result, and that the tolerant mode reports nothing.
+#[track_caller]
+pub(super) fn assert_both<'a, T: Debug + PartialEq>(
+    decode: Decode<'a, T>,
+    input: &'a [u8],
+    expected: &Result<T, DecodeError>,
+) {
+    for mode in MODES {
+        let (result, deviations) = run(decode, mode, &LIMITS, input);
+        assert_eq!(&result, expected, "{mode:?}, {input:02X?}");
+        assert_eq!(deviations, [], "{mode:?}, {input:02X?}");
+    }
+}
+
+/// Asserts that the strict mode rejects the first deviation, and that the tolerant mode reports all
+/// of them and gives this result.
+#[track_caller]
+pub(super) fn assert_deviations<'a, T: Debug + PartialEq>(
+    decode: Decode<'a, T>,
+    input: &'a [u8],
+    deviations: &[(Deviation, usize)],
+    expected: &Result<T, DecodeError>,
+) {
+    let (first, offset) = deviations[0];
+    let rejected = Err(error(DecodeErrorKind::Rejected(first), offset));
+    let (result, reported) = run(decode, Mode::Strict, &LIMITS, input);
+    assert_eq!((result, reported), (rejected, vec![]), "{input:02X?}");
+    let (result, reported) = run(decode, Mode::Tolerant, &LIMITS, input);
+    assert_eq!(&result, expected, "{input:02X?}");
+    assert_eq!(reported, deviations, "{input:02X?}");
+}
+
+/// Asserts that a function that makes a view applies the BER limits of its caller.
+///
+/// The content has this number of elements and of levels. Its last element is the only one on the
+/// deepest level, and it is at the offset `last`.
+#[track_caller]
+pub(super) fn assert_ber_limits<'a, T: Debug + PartialEq>(
+    decode: Decode<'a, T>,
+    content: &'a [u8],
+    (elements, levels): (u32, u8),
+    last: usize,
+) {
+    let exact = LIMITS
+        .with_max_ber_elements(elements)
+        .with_max_ber_depth(levels);
+    let few_elements = LIMITS.with_max_ber_elements(elements.saturating_sub(1));
+    let few_levels = LIMITS.with_max_ber_depth(levels.saturating_sub(1));
+    for mode in MODES {
+        assert!(run(decode, mode, &exact, content).0.is_ok());
+        let expected = Err(ber_error(DecodeErrorKind::ElementLimit, last));
+        assert_eq!(run(decode, mode, &few_elements, content).0, expected);
+        let expected = Err(ber_error(DecodeErrorKind::DepthExceeded, last));
+        assert_eq!(run(decode, mode, &few_levels, content).0, expected);
+    }
+}
+
+/// Decodes the input in both modes, and asserts the rules that apply to each input. Returns the
+/// value of the tolerant mode. If the strict mode also gives a value, the two are equal.
+pub(super) fn check_modes<'a, T: Debug + PartialEq>(
+    decode: Decode<'a, T>,
+    input: &'a [u8],
+) -> Option<T> {
+    let in_strict = run(decode, Mode::Strict, &LIMITS, input);
+    let in_tolerant = run(decode, Mode::Tolerant, &LIMITS, input);
+    assert_eq!(in_strict.1, []);
+    for error in [&in_strict.0, &in_tolerant.0]
+        .into_iter()
+        .filter_map(|result| result.as_ref().err())
+    {
+        assert!([Layer::Ber, Layer::Mms].contains(&error.layer));
+        assert!(error.offset < input.len().max(1));
+    }
+    match in_strict.0 {
+        Err(DecodeError {
+            kind: DecodeErrorKind::Rejected(deviation),
+            offset,
+            ..
+        }) => assert_eq!(in_tolerant.1.first(), Some(&(deviation, offset))),
+        _ => assert_eq!(in_strict, in_tolerant),
+    }
+    in_tolerant.0.ok()
+}
+
+/// Calls `check` with each truncation of the vector, and with each change of one octet.
+pub(super) fn for_each_change(vector: &[u8], check: impl Fn(&[u8])) {
+    for cut in 0..=vector.len() {
+        check(&vector[..cut]);
+    }
+    let mut input = vector.to_vec();
+    for position in 0..input.len() {
+        let original = input[position];
+        for change in 1..=u8::MAX {
+            input[position] = original ^ change;
+            check(&input);
+        }
+        input[position] = original;
+    }
+}
+
+/// Asserts that a call writes all of its octets in front of the octets that the writer holds, or
+/// none if the buffer is too small.
+#[track_caller]
+pub(super) fn assert_all_or_none(call: impl Fn(&mut Writer<'_>) -> Result<(), EncodeError>) {
+    let before = [0x8A, 0x00];
+    let all = [&written(&call)[..], &before].concat();
+    for size in before.len()..all.len() {
+        let mut buf = vec![0; size];
+        let mut w = Writer::new(&mut buf);
+        w.prepend(&before).unwrap();
+        assert_eq!(call(&mut w), Err(EncodeError::BufferFull), "{all:02X?}");
+        assert_eq!((w.as_bytes(), w.len()), (&before[..], before.len()));
+    }
+    let mut buf = vec![0; all.len()];
+    let mut w = Writer::new(&mut buf);
+    w.prepend(&before).unwrap();
+    assert_eq!((call(&mut w), w.as_bytes()), (Ok(()), &all[..]));
+}
+
+/// An error of the BER reader.
+pub(super) const fn ber_error(kind: DecodeErrorKind, offset: usize) -> DecodeError {
+    DecodeError {
+        kind,
+        layer: Layer::Ber,
+        offset,
+    }
+}
+
+pub(super) const fn unknown_field(tag: u32) -> Deviation {
+    Deviation::UnknownField {
+        layer: Layer::Mms,
+        tag,
+    }
+}
+
+/// Returns each tag of one octet that is not one of these.
+pub(super) fn tags_except(tags: &[u8]) -> impl Iterator<Item = u8> {
+    // The universal number 0 is reserved, and 1F starts a longer tag.
+    (0x01..=0xFF).filter(move |tag| tag & 0x1F != 0x1F && *tag != 0x20 && !tags.contains(tag))
+}
 
 /// Returns an element with a definite length in its shortest form. The tag is one octet, and the
 /// content has at most 65,535 octets.
@@ -28,7 +219,33 @@ pub(super) fn written(call: impl FnOnce(&mut Writer<'_>) -> Result<(), EncodeErr
     w.as_bytes().to_vec()
 }
 
+pub(super) const fn id(bytes: &[u8]) -> Identifier<'_> {
+    Identifier::from_bytes(bytes)
+}
+
+pub(super) const fn domain_specific<'a>(domain: &'a [u8], item: &'a [u8]) -> ObjectName<'a> {
+    ObjectName::DomainSpecific {
+        domain: id(domain),
+        item: id(item),
+    }
+}
+
 /// Octets that a value can borrow. The test does not free them.
 pub(super) fn arb_static(len: impl Into<SizeRange>) -> impl Strategy<Value = &'static [u8]> {
     vec(any::<u8>(), len).prop_map(|octets| &*octets.leak())
+}
+
+/// An identifier, which is standard or has 1 to 300 random octets.
+pub(super) fn arb_identifier() -> impl Strategy<Value = Identifier<'static>> {
+    let standard = "[A-Za-z$_][A-Za-z0-9$_]{0,31}".prop_map(|text| id(text.leak().as_bytes()));
+    prop_oneof![standard, arb_static(1..=300).prop_map(id)]
+}
+
+pub(super) fn arb_name() -> impl Strategy<Value = ObjectName<'static>> {
+    prop_oneof![
+        arb_identifier().prop_map(ObjectName::VmdSpecific),
+        arb_identifier().prop_map(ObjectName::AaSpecific),
+        (arb_identifier(), arb_identifier())
+            .prop_map(|(domain, item)| ObjectName::DomainSpecific { domain, item }),
+    ]
 }

@@ -453,7 +453,10 @@ mod tests {
     use crate::dialect::{Deviation, DeviationSink, Mode};
     use crate::error::Layer;
     use crate::limits::Limits;
-    use crate::mms::testutil::{arb_static, element, written};
+    use crate::mms::testutil::{
+        arb_static, assert_all_or_none, assert_ber_limits, ber_error, element, for_each_change,
+        tags_except, written,
+    };
     use crate::testdata::hex;
 
     static LIMITS: LazyLock<Limits> = LazyLock::new(Limits::default);
@@ -490,14 +493,6 @@ mod tests {
 
     fn list_from(content: &[u8]) -> Result<DataList<'_>, DecodeError> {
         list_with(&LIMITS, content)
-    }
-
-    fn ber_error(kind: DecodeErrorKind, offset: usize) -> DecodeError {
-        DecodeError {
-            kind,
-            layer: Layer::Ber,
-            offset,
-        }
     }
 
     /// Asserts that both modes give this result.
@@ -648,9 +643,7 @@ mod tests {
     #[test]
     fn a_tag_that_is_not_a_kind_of_data_is_an_error() {
         let kinds = kinds().map(|(octets, _)| octets[0]);
-        // The universal number 0 is reserved, and 1F starts a longer tag.
-        let tags = (0x01..=0xFF).filter(|tag| tag & 0x1F != 0x1F && *tag != 0x20);
-        for tag in tags.filter(|tag| !kinds.contains(tag)) {
+        for tag in tags_except(&kinds) {
             let invalid = |offset| Err(error(DecodeErrorKind::InvalidTag, offset));
             assert_both(&[tag, 0x00], &invalid(0));
             assert_both(&[0xA2, 0x05, 0x83, 0x01, 0xFF, tag, 0x00], &invalid(5));
@@ -883,6 +876,13 @@ mod tests {
     }
 
     #[test]
+    fn a_view_from_encoded_items_has_the_ber_limits_of_the_caller() {
+        // A boolean, and a structure with a boolean.
+        let content = hex!("830100a203830100");
+        assert_ber_limits(DataList::from_encoded, &content, (3, 2), 5);
+    }
+
+    #[test]
     fn a_view_gives_values_that_need_larger_limits_than_the_default() {
         let limits = LIMITS
             .with_max_mms_data_depth(40)
@@ -960,32 +960,15 @@ mod tests {
 
     #[test]
     fn an_encoder_writes_all_of_its_octets_or_none() {
-        let before = [0x8A, 0x00];
-        let assert_all_or_none = |call: &dyn Fn(&mut Writer<'_>) -> Result<(), EncodeError>| {
-            let mut buf = [0; 64];
-            let mut w = Writer::new(&mut buf);
-            w.prepend(&before).unwrap();
-            call(&mut w).unwrap();
-            let all = w.as_bytes().to_vec();
-            for size in before.len()..all.len() {
-                let mut buf = vec![0; size];
-                let mut w = Writer::new(&mut buf);
-                w.prepend(&before).unwrap();
-                assert_eq!(call(&mut w), Err(EncodeError::BufferFull), "{all:02X?}");
-                assert_eq!((w.as_bytes(), w.len()), (&before[..], before.len()));
-            }
-            let mut buf = vec![0; all.len()];
-            let mut w = Writer::new(&mut buf);
-            w.prepend(&before).unwrap();
-            assert_eq!((call(&mut w), w.as_bytes()), (Ok(()), &all[..]));
-        };
         for (_, value) in kinds() {
-            assert_all_or_none(&|w| value.encode(w));
+            assert_all_or_none(|w| value.encode(w));
         }
-        // The writer holds two octets, and each call adds two more.
-        let start = Writer::new(&mut []).mark();
-        assert_all_or_none(&|w| wrap_structure(w, start));
-        assert_all_or_none(&|w| wrap_array(w, start));
+        for wrap in [wrap_structure, wrap_array] {
+            assert_all_or_none(|w| {
+                let start = w.mark();
+                wrap(w, start)
+            });
+        }
     }
 
     /// Asserts that a view gives the values that its decoder examined, at each level.
@@ -1029,18 +1012,8 @@ mod tests {
             hex!("a207a2808601000000").to_vec(),
         ];
         let singles = kinds().map(|(octets, _)| octets.to_vec());
-        for mut input in vectors.into_iter().chain(singles) {
-            for cut in 0..=input.len() {
-                check(&input[..cut]);
-            }
-            for position in 0..input.len() {
-                let original = input[position];
-                for change in 1..=u8::MAX {
-                    input[position] = original ^ change;
-                    check(&input);
-                }
-                input[position] = original;
-            }
+        for vector in vectors.into_iter().chain(singles) {
+            for_each_change(&vector, check);
         }
     }
 

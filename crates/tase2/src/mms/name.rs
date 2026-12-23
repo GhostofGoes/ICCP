@@ -22,7 +22,7 @@
 //!
 //! The [module documentation of `mms`](super) has the rules of the decoder and the evidence.
 
-use super::{error, read_required, skip_unknown_fields};
+use super::{error, only_element, read_required, skip_unknown_fields};
 use crate::ber::{Reader, Tag, Tlv, Writer};
 use crate::dialect::{DecodeCtx, Deviation};
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
@@ -141,10 +141,29 @@ impl ObjectName<'_> {
             Self::AaSpecific(name) => w.octets(AA_SPECIFIC, name.as_bytes()),
         }
     }
+
+    /// Writes the name inside an element with this explicit tag.
+    pub(super) fn encode_explicit(&self, tag: Tag, w: &mut Writer<'_>) -> Result<(), EncodeError> {
+        w.all_or_none(|w| {
+            let start = w.mark();
+            self.encode(w)?;
+            w.wrap(tag, start)
+        })
+    }
+}
+
+/// Decodes the object name inside `tlv`, which has an explicit tag. `parent` is the reader that
+/// returned `tlv`.
+pub(super) fn decode_explicit_name<'a>(
+    tlv: &Tlv<'a>,
+    parent: &Reader<'a, '_>,
+    ctx: &mut DecodeCtx<'_>,
+) -> Result<ObjectName<'a>, DecodeError> {
+    let (name, content) = only_element(tlv, parent)?;
+    decode_object_name(&name, &content, ctx)
 }
 
 /// Decodes an object name. `parent` is the reader that returned `tlv`.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 3 uses it"))]
 pub(crate) fn decode_object_name<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
@@ -187,88 +206,26 @@ pub(super) fn decode_identifier<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::LazyLock;
-
     use proptest::collection::vec;
     use proptest::prelude::*;
 
     use super::*;
-    use crate::ber::Budget;
-    use crate::dialect::{Deviation, DeviationSink, Mode};
-    use crate::error::DecodeErrorKind;
-    use crate::limits::Limits;
-    use crate::mms::testutil::{arb_static, element, written};
+    use crate::dialect::Mode;
+    use crate::mms::testutil::{
+        LIMITS, arb_name, assert_all_or_none, assert_both, assert_deviations, ber_error,
+        check_modes, decode_first, domain_specific, element, for_each_change, id, run, tags_except,
+        unknown_field, written,
+    };
     use crate::testdata::hex;
-
-    static LIMITS: LazyLock<Limits> = LazyLock::new(Limits::default);
 
     type Outcome<'a> = Result<ObjectName<'a>, DecodeError>;
 
-    /// Keeps each deviation with its offset.
-    #[derive(Default)]
-    struct Seen(Vec<(Deviation, usize)>);
-
-    impl DeviationSink for Seen {
-        fn report(&mut self, deviation: Deviation, layer: Layer, offset: usize) {
-            assert_eq!(layer, Layer::Mms);
-            self.0.push((deviation, offset));
-        }
-    }
-
-    fn decode_with(mode: Mode, input: &[u8]) -> (Outcome<'_>, Vec<(Deviation, usize)>) {
-        let mut seen = Seen::default();
-        let mut ctx = DecodeCtx::new(mode, &LIMITS, &mut seen);
-        let budget = Budget::new(&LIMITS);
-        let mut reader = Reader::new(input, &budget);
-        let name = reader
-            .read()
-            .and_then(|tlv| decode_object_name(&tlv, &reader, &mut ctx));
-        (name, seen.0)
-    }
-
-    fn strict(input: &[u8]) -> (Outcome<'_>, Vec<(Deviation, usize)>) {
-        decode_with(Mode::Strict, input)
-    }
-
-    fn tolerant(input: &[u8]) -> (Outcome<'_>, Vec<(Deviation, usize)>) {
-        decode_with(Mode::Tolerant, input)
+    fn decode<'a>(input: &'a [u8], ctx: &mut DecodeCtx<'_>) -> Outcome<'a> {
+        decode_first(decode_object_name, input, ctx)
     }
 
     fn wrong(kind: DecodeErrorKind, offset: usize) -> Outcome<'static> {
         Err(error(kind, offset))
-    }
-
-    /// Asserts that both modes give this result, and that the tolerant mode reports nothing.
-    #[track_caller]
-    fn assert_both(input: &[u8], expected: &Outcome<'_>) {
-        for run in [strict, tolerant] {
-            let (result, deviations) = run(input);
-            assert_eq!(&result, expected, "{input:02X?}");
-            assert_eq!(deviations, [], "{input:02X?}");
-        }
-    }
-
-    /// Asserts that the strict mode rejects the first deviation, and that the tolerant mode reports
-    /// all of them and gives this result.
-    #[track_caller]
-    fn assert_deviations(input: &[u8], deviations: &[(Deviation, usize)], expected: &Outcome<'_>) {
-        let (first, offset) = deviations[0];
-        let rejected = wrong(DecodeErrorKind::Rejected(first), offset);
-        assert_eq!(strict(input), (rejected, vec![]), "{input:02X?}");
-        let (result, reported) = tolerant(input);
-        assert_eq!(&result, expected, "{input:02X?}");
-        assert_eq!(reported, deviations, "{input:02X?}");
-    }
-
-    const fn id(bytes: &[u8]) -> Identifier<'_> {
-        Identifier::from_bytes(bytes)
-    }
-
-    const fn domain_specific<'a>(domain: &'a [u8], item: &'a [u8]) -> ObjectName<'a> {
-        ObjectName::DomainSpecific {
-            domain: id(domain),
-            item: id(item),
-        }
     }
 
     /// One name of each form, with its encoding.
@@ -287,11 +244,12 @@ mod tests {
     #[test]
     fn decodes_the_three_forms_of_an_object_name() {
         for (octets, name) in VECTORS {
-            assert_both(octets, &Ok(name));
+            assert_both(decode, octets, &Ok(name));
             assert_eq!(written(|w| name.encode(w)), octets);
         }
         // The same domain-specific name with an indefinite length.
         assert_both(
+            decode,
             &hex!("a1801a04544553541a03415f240000"),
             &Ok(domain_specific(b"TEST", b"A_$")),
         );
@@ -299,19 +257,25 @@ mod tests {
 
     #[test]
     fn a_name_with_another_tag_is_an_error() {
-        // The universal number 0 is reserved, and 1F starts a longer tag.
-        let tags = (0x01..=0xFF).filter(|tag| tag & 0x1F != 0x1F && *tag != 0x20);
-        for tag in tags {
+        for tag in tags_except(&[]) {
             let expected = wrong(DecodeErrorKind::InvalidTag, 0);
             if ![0x80, 0xA1, 0x82].contains(&tag) {
-                assert_both(&[tag, 0x03, 0x1A, 0x01, b'A'], &expected);
+                assert_both(decode, &[tag, 0x03, 0x1A, 0x01, b'A'], &expected);
             }
             // A field of a domain-specific name.
             if tag != 0x1A {
                 let expected = wrong(DecodeErrorKind::InvalidTag, 2);
-                assert_both(&[0xA1, 0x06, tag, 1, b'A', 0x1A, 1, b'B'], &expected);
+                assert_both(
+                    decode,
+                    &[0xA1, 0x06, tag, 1, b'A', 0x1A, 1, b'B'],
+                    &expected,
+                );
                 let expected = wrong(DecodeErrorKind::InvalidTag, 5);
-                assert_both(&[0xA1, 0x06, 0x1A, 1, b'A', tag, 1, b'B'], &expected);
+                assert_both(
+                    decode,
+                    &[0xA1, 0x06, 0x1A, 1, b'A', tag, 1, b'B'],
+                    &expected,
+                );
             }
         }
     }
@@ -345,9 +309,9 @@ mod tests {
             let at = |offset| deviations.iter().map(move |deviation| (*deviation, offset));
             let assert_name = |input: &[u8], seen: Vec<_>, name| {
                 if seen.is_empty() {
-                    assert_both(input, &Ok(name));
+                    assert_both(decode, input, &Ok(name));
                 } else {
-                    assert_deviations(input, &seen, &Ok(name));
+                    assert_deviations(decode, input, &seen, &Ok(name));
                 }
             };
             let name = ObjectName::VmdSpecific(id(bytes));
@@ -373,33 +337,26 @@ mod tests {
             (&[0xA1, 0x05, 0x1A, 0x00, 0x1A, 0x01, b'A'], 2),
             (&[0xA1, 0x05, 0x1A, 0x01, b'A', 0x1A, 0x00], 5),
         ] {
-            assert_both(input, &wrong(DecodeErrorKind::InvalidValue, offset));
+            assert_both(decode, input, &wrong(DecodeErrorKind::InvalidValue, offset));
         }
     }
 
     #[test]
     fn an_unknown_field_follows_the_two_modes() {
-        let unknown = |tag| Deviation::UnknownField {
-            layer: Layer::Mms,
-            tag,
-        };
         // A third identifier, and a context field with the number 5.
         let input = [
             0xA1, 0x0D, 0x1A, 1, b'A', 0x1A, 1, b'B', 0x1A, 1, b'.', 0xA5, 2, 0x05, 0x00,
         ];
         assert_deviations(
+            decode,
             &input,
-            &[(unknown(26), 8), (unknown(5), 11)],
+            &[(unknown_field(26), 8), (unknown_field(5), 11)],
             &Ok(domain_specific(b"A", b"B")),
         );
         // The unknown field does not end. The error has the layer of the reader.
         let input = [0xA1, 0x08, 0x1A, 1, b'A', 0x1A, 1, b'B', 0x05, 0x01];
-        let truncated = Err(DecodeError {
-            kind: DecodeErrorKind::Truncated,
-            layer: Layer::Ber,
-            offset: 8,
-        });
-        assert_both(&input, &truncated);
+        let truncated = Err(ber_error(DecodeErrorKind::Truncated, 8));
+        assert_both(decode, &input, &truncated);
     }
 
     #[test]
@@ -408,7 +365,7 @@ mod tests {
             let definite = element(0xA1, fields);
             let indefinite = [&[0xA1, 0x80], fields, &[0x00, 0x00]].concat();
             for input in [definite, indefinite] {
-                assert_both(&input, &wrong(DecodeErrorKind::InvalidValue, 0));
+                assert_both(decode, &input, &wrong(DecodeErrorKind::InvalidValue, 0));
             }
         }
     }
@@ -463,89 +420,26 @@ mod tests {
 
     #[test]
     fn an_encoder_writes_all_of_its_octets_or_none() {
-        type Call = fn(&mut Writer<'_>) -> Result<(), EncodeError>;
-        let calls: [Call; 4] = [
-            |w| id(b"ABC").encode(w),
-            |w| VECTORS[0].1.encode(w),
-            |w| VECTORS[1].1.encode(w),
-            |w| VECTORS[2].1.encode(w),
-        ];
-        let before = [0x05, 0x00];
-        for (index, call) in calls.into_iter().enumerate() {
-            let alone = written(call);
-            for free in 0..=alone.len() {
-                let mut buf = vec![0; free + before.len()];
-                let mut w = Writer::new(&mut buf);
-                w.prepend(&before).unwrap();
-                let result = call(&mut w);
-                if free < alone.len() {
-                    assert_eq!(result, Err(EncodeError::BufferFull), "{index}, {free}");
-                    assert_eq!((w.as_bytes(), w.len()), (&before[..], before.len()));
-                } else {
-                    let expected = [&alone[..], &before].concat();
-                    assert_eq!((result, w.as_bytes()), (Ok(()), &expected[..]));
-                }
-            }
+        assert_all_or_none(|w| id(b"ABC").encode(w));
+        for (_, name) in VECTORS {
+            assert_all_or_none(|w| name.encode(w));
         }
     }
 
     /// Decodes the input in both modes, and examines the rules that apply to each input.
     fn check(input: &[u8]) {
-        let (in_strict, in_tolerant) = (strict(input), tolerant(input));
-        assert_eq!(in_strict.1, []);
-        match in_strict.0 {
-            Err(DecodeError {
-                kind: DecodeErrorKind::Rejected(deviation),
-                offset,
-                ..
-            }) => assert_eq!(in_tolerant.1.first(), Some(&(deviation, offset))),
-            _ => assert_eq!(in_strict, in_tolerant),
-        }
-        for (result, _) in [in_strict, in_tolerant] {
-            match result {
-                Ok(name) => {
-                    let octets = written(|w| name.encode(w));
-                    assert!(octets.len() <= input.len());
-                    assert_eq!(tolerant(&octets).0, Ok(name));
-                }
-                Err(error) => {
-                    assert!([Layer::Ber, Layer::Mms].contains(&error.layer));
-                    assert!(error.offset < input.len().max(1));
-                }
-            }
+        if let Some(name) = check_modes(decode, input) {
+            let octets = written(|w| name.encode(w));
+            assert!(octets.len() <= input.len());
+            assert_eq!(run(decode, Mode::Tolerant, &LIMITS, &octets).0, Ok(name));
         }
     }
 
     #[test]
     fn no_change_to_a_test_vector_makes_the_decoder_panic() {
         for (vector, _) in VECTORS {
-            let mut input = vector.to_vec();
-            for cut in 0..=input.len() {
-                check(&input[..cut]);
-            }
-            for position in 0..input.len() {
-                let original = input[position];
-                for change in 1..=u8::MAX {
-                    input[position] = original ^ change;
-                    check(&input);
-                }
-                input[position] = original;
-            }
+            for_each_change(vector, check);
         }
-    }
-
-    fn arb_identifier() -> impl Strategy<Value = Identifier<'static>> {
-        let standard = "[A-Za-z$_][A-Za-z0-9$_]{0,31}".prop_map(|text| id(text.leak().as_bytes()));
-        prop_oneof![standard, arb_static(1..=300).prop_map(id)]
-    }
-
-    fn arb_name() -> impl Strategy<Value = ObjectName<'static>> {
-        prop_oneof![
-            arb_identifier().prop_map(ObjectName::VmdSpecific),
-            arb_identifier().prop_map(ObjectName::AaSpecific),
-            (arb_identifier(), arb_identifier())
-                .prop_map(|(domain, item)| ObjectName::DomainSpecific { domain, item }),
-        ]
     }
 
     /// Octets that look like a domain-specific name.
@@ -566,7 +460,7 @@ mod tests {
         #[test]
         fn an_encoded_name_decodes_to_the_same_name(name in arb_name()) {
             let octets = written(|w| name.encode(w));
-            let (result, deviations) = tolerant(&octets);
+            let (result, deviations) = run(decode, Mode::Tolerant, &LIMITS, &octets);
             prop_assert_eq!(result, Ok(name));
 
             let identifiers = match name {
@@ -575,7 +469,7 @@ mod tests {
             };
             let is_standard = identifiers.iter().all(Identifier::is_standard);
             prop_assert_eq!(is_standard, deviations.is_empty());
-            prop_assert_eq!(is_standard, strict(&octets).0.is_ok());
+            prop_assert_eq!(is_standard, run(decode, Mode::Strict, &LIMITS, &octets).0.is_ok());
         }
     }
 }
