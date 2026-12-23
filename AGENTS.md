@@ -32,6 +32,8 @@ The project is in the design phase. [`docs/design.md`](docs/design.md) is the de
 ## Files to change together
 
 - The `cargo-deny` version is in the `Makefile` and in `.github/workflows/ci.yml`.
+- The `cargo-fuzz` version is in the `Makefile` and in `.github/workflows/fuzz.yml`.
+- The names of the fuzz targets are in `fuzz/Cargo.toml` and in the matrix of `.github/workflows/fuzz.yml`. Each target also has a folder in `fuzz/seeds/`.
 - The list of supported platforms is in `README.md`, `.cargo/deny.toml`, and the test matrix in `.github/workflows/ci.yml`.
 - The commit types are in `prek.toml`, `.github/workflows/commits.yml`, `CONTRIBUTING.md`, and the parsers of `releasaurus.toml`.
 - The crates of the workspace are in `crates/` and in the `sub_packages` list of `releasaurus.toml`. The `tase2` crate is not in the list, because the package has the same name.

@@ -1,0 +1,67 @@
+name: Fuzz
+
+on:
+  # Branches other than main run through pull_request only, so a push to an
+  # open pull request starts one run, not two. workflow_dispatch runs a
+  # branch that has no pull request.
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  # The longer run.
+  schedule:
+    - cron: '41 7 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The event is in the group, so that a push to main does not cancel the longer
+# run of the schedule.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ber, tpkt, cotp, session, presentation, acse, dissect]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the nightly Rust toolchain
+        # without a name, rustup installs the toolchain of fuzz/rust-toolchain.toml
+        run: rustup toolchain install
+        working-directory: fuzz
+      - name: Check the format of the fuzz targets
+        run: cargo fmt --check
+        working-directory: fuzz
+      - name: Install cargo-fuzz
+        # Keep in sync with CARGO_FUZZ_VERSION in the Makefile.
+        run: cargo install --locked cargo-fuzz@0.13.2
+        working-directory: fuzz
+      - name: Run the fuzz target
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+          FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '900' || '60' }}
+        run: make fuzz TARGET="$FUZZ_TARGET" SECONDS="$FUZZ_SECONDS"
+      - name: Upload the input that caused a crash
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

@@ -53,16 +53,17 @@ updates:
       default-days: 14
 
   - package-ecosystem: cargo
-    directory: /
+    directories: [/, /fuzz]
     patterns: ['*']
     multi-ecosystem-group: cargo
     cooldown:
       default-days: 14
 
-  # The version in rust-toolchain.toml. The minimum version, `rust-version` in
-  # Cargo.toml, does not change with it.
+  # The version in rust-toolchain.toml, and the nightly version in
+  # fuzz/rust-toolchain.toml. The minimum version, `rust-version` in Cargo.toml,
+  # does not change with them.
   - package-ecosystem: rust-toolchain
-    directory: /
+    directories: [/, /fuzz]
     patterns: ['*']
     multi-ecosystem-group: rust-toolchain
     cooldown:

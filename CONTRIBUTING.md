@@ -13,6 +13,7 @@ When you take part, you agree to follow the [Code of Conduct](.github/CODE_OF_CO
 - [Getting Started](#getting-started)
 - [Submitting Code](#submitting-code)
 - [Rust Code](#rust-code)
+- [Fuzzing](#fuzzing)
 - [Go Code](#go-code)
 - [GitHub Actions Workflows](#github-actions-workflows)
 - [Releases](#releases)
@@ -117,6 +118,25 @@ The lint levels are in the root [`Cargo.toml`](Cargo.toml), and CI denies all wa
 
 The `rust-version` field in `Cargo.toml` is the oldest Rust version that the project supports. It is separate from the version in `rust-toolchain.toml`, which is for development and can be newer. To check it, install that version with rustup and run `make msrv`.
 
+## Fuzzing
+
+The folder [`fuzz/`](fuzz/) has the [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) targets: one for the BER reader, one for each protocol layer, and one for the dissector. A target gives generated input to a decoder. A panic, an overflow, an endless loop, or too much memory is a failure. The targets of the layers also check that a decoded PDU encodes, and that the result decodes to the same value. cargo-fuzz works on Linux and macOS, and it needs a C++ compiler.
+
+Run one target from the root of the repository:
+
+```bash
+make fuzz TARGET=acse SECONDS=60
+```
+
+If cargo-fuzz is missing, the command prints how to install it. rustup installs the nightly version in [`fuzz/rust-toolchain.toml`](fuzz/rust-toolchain.toml) on the first run. No other command of the repository needs that version.
+
+- The names of the targets are in [`fuzz/Cargo.toml`](fuzz/Cargo.toml). The comment at the top of each target describes its input.
+- libFuzzer starts from the files in `fuzz/seeds/`, and it writes new inputs to `fuzz/corpus/`. Git ignores the corpus.
+- libFuzzer writes the input of a crash to `fuzz/artifacts/`. Fix the decoder, and add a unit test that holds the input. Do not commit the file.
+- `make format` and the Git hook do not format these files. Run `cargo fmt` in `fuzz/`.
+
+The [Fuzz workflow](.github/workflows/fuzz.yml) runs each target for a short time on each change, and for longer each week. After a crash, the run has the input as an artifact.
+
 ## Go Code
 
 The Go module is in [`go/`](go/). [golangci-lint](https://golangci-lint.run/) formats and lints the code, with the configuration in [`go/.golangci.yml`](go/.golangci.yml). prek runs it through [`go/prek.toml`](go/prek.toml), so `make lint` and the Git hook also cover the Go code.
@@ -151,7 +171,7 @@ Do not edit the lockfile by hand. The [`gh actions-lock`](https://github.com/git
 
 [Releasaurus](https://releasaurus.rgon.io) makes each release from the commit history. Its configuration is in [`releasaurus.toml`](releasaurus.toml), and the [Release workflow](.github/workflows/release.yml) runs it on each push to `main`.
 
-1. The workflow opens a release pull request, and it updates that pull request after each later push. The pull request raises the version and adds the new entries to `CHANGELOG.md`.
+1. The workflow opens a release pull request, and it updates that pull request after each later push. The pull request raises the version and adds the new entries to `CHANGELOG.md`. It also raises the version of `tase2` in `fuzz/Cargo.lock`.
 2. The maintainer merges the pull request.
 3. The workflow puts the tag on the merge commit and publishes the GitHub release.
 

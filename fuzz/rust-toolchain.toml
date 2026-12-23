@@ -1,0 +1,6 @@
+# cargo-fuzz needs a nightly toolchain, for the sanitizers. The rest of the
+# repository uses the toolchain in the root rust-toolchain.toml.
+[toolchain]
+channel = "nightly-2026-12-08"
+profile = "minimal"
+components = ["rustfmt"]

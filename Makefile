@@ -1,16 +1,22 @@
 GO_TARGETS := check clean coverage format install install-dev lint test vuln
 
-.PHONY: all build check clean clippy deny doc format help install-dev install-prek links lint msrv package prek print-msrv test version
+.PHONY: all build check clean clippy deny doc format fuzz help install-dev install-prek links lint msrv package prek print-msrv test version
 .PHONY: $(addprefix go-,$(GO_TARGETS))
 .DEFAULT_GOAL := help
 
 # Keep CARGO_DENY_VERSION in sync with .github/workflows/ci.yml.
 CARGO_DENY_VERSION := 0.22.3
+# Keep CARGO_FUZZ_VERSION in sync with .github/workflows/fuzz.yml.
+CARGO_FUZZ_VERSION := 0.13.2
 PREK_VERSION := 0.6.2
 
 # The minimum Rust version comes from the root Cargo.toml. `make msrv MSRV=stable`
 # checks with a different toolchain.
 MSRV ?= $(shell sed -n 's/^rust-version = "\(.*\)"$$/\1/p' Cargo.toml)
+
+# The fuzz target and its run time in seconds: `make fuzz TARGET=acse SECONDS=600`.
+TARGET := dissect
+SECONDS := 60
 
 # Define a helper for checking command existence
 check-command = @if ! command -v $(1) > /dev/null; then \
@@ -29,6 +35,7 @@ help:
 	@echo "  deny         - Check licenses, advisories, bans, and sources of the dependencies"
 	@echo "  doc          - Build the API documentation"
 	@echo "  format       - Format the Rust code"
+	@echo "  fuzz         - Run one fuzz target (TARGET=$(TARGET), SECONDS=$(SECONDS), needs cargo-fuzz)"
 	@echo "  links        - Check the links in the documents (needs lychee, sends a request to each site)"
 	@echo "  lint         - Run the prek hooks and fix issues (formatting, linting, etc)"
 	@echo "  msrv         - Check the workspace with the minimum Rust version ($(MSRV))"
@@ -85,6 +92,13 @@ prek:
 format:
 	cargo fmt --all
 
+# fuzz/rust-toolchain.toml selects the toolchain, so the command has no `+nightly`.
+# An input that takes more than 10 seconds counts as a crash.
+fuzz:
+	$(call check-command,cargo-fuzz,Please install cargo-fuzz (run 'cargo install --locked cargo-fuzz@$(CARGO_FUZZ_VERSION)'))
+	cd fuzz && mkdir -p corpus/$(TARGET) && \
+		cargo fuzz run $(TARGET) corpus/$(TARGET) seeds/$(TARGET) -- -max_total_time=$(SECONDS) -timeout=10
+
 # The aliases `lint`, `lint-core`, and `test-all` are in .cargo/config.toml.
 clippy:
 	cargo lint
@@ -104,6 +118,7 @@ doc:
 deny:
 	$(call check-command,cargo-deny,Please install cargo-deny (run 'make install-dev' or see https://embarkstudios.github.io/cargo-deny/))
 	cargo deny --all-features --locked check
+	cargo deny --manifest-path fuzz/Cargo.toml --all-features --locked check
 
 # --allow-dirty: `make all` runs before the commit. CI has a clean checkout.
 package:
@@ -133,6 +148,7 @@ install-prek:
 
 clean:
 	cargo clean
+	cargo clean --manifest-path fuzz/Cargo.toml
 	@if command -v go > /dev/null; then $(MAKE) -C go clean; fi
 
 version:

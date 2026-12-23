@@ -67,3 +67,7 @@ name = "tase2"
 path = "."
 tag_prefix = "v"
 release_type = "rust"
+# The fuzz project has its own lock file, which also records the version of
+# `tase2`. The tool does not find that file. Without this line, `make deny` fails
+# after a release, because `--locked` does not accept the old version.
+additional_manifest_files = [{ path = "fuzz/Cargo.lock", version_regex = '''name = "tase2"\nversion = "(?<version>[^"]+)"''' }]
