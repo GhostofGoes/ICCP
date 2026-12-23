@@ -31,7 +31,7 @@
 //!
 //! # Evidence
 //!
-//! The tolerant mode accepts five deviations. Each one has a fact behind it, with a status and the
+//! The tolerant mode accepts six deviations. Each one has a fact behind it, with a status and the
 //! sources in the [evidence register][evidence]:
 //!
 //! - [`Deviation::CotpTpduSizeNotClass0`]: stacks and one product use the size exponents 12 and 13,
@@ -44,6 +44,8 @@
 //!   Status: Unverified.
 //! - [`Deviation::CotpUnknownParameter`]: a receiver ignores an undefined parameter in a CR only.
 //!   Status: Unverified.
+//! - [`Deviation::CotpParameterNotClass0`]: a CC for class 0 has only parameters that X.224 uses in
+//!   class 0. Status: Unverified.
 //!
 //! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
@@ -215,8 +217,11 @@ impl Disconnect {
 ///
 /// The decoder reads the parameters of a CR and a CC that have a field in [`Connect`], and it skips
 /// the others. In a CR, a skipped parameter is never a deviation, because X.224 tells a receiver to
-/// ignore an unknown one. In a DR, the decoder ignores the octets after the reason. It does not
-/// examine the references, the class, the options, or the reason.
+/// ignore an unknown one. In a DR, the decoder ignores the octets after the reason.
+///
+/// The decoder does not examine the references, the options, or the reason. It examines the class
+/// only for the parameters of a CC. It does not apply the limit of 128 octets that X.224 has for a
+/// CR.
 ///
 /// The tolerant mode reports these deviations:
 ///
@@ -225,6 +230,9 @@ impl Disconnect {
 ///   applies, but each value must be valid.
 /// - [`Deviation::CotpUnknownParameter`], for a parameter of a CC that X.224 does not define for a
 ///   CC. The decoder skips the parameter.
+/// - [`Deviation::CotpParameterNotClass0`], for a parameter that X.224 does not use in class 0, in
+///   a CC with the class 0. The decoder skips the parameter. In a CC with another class, it skips
+///   the parameter with no deviation.
 /// - [`Deviation::CotpUserDataInConnect`].
 /// - [`Deviation::CotpDataSequenceNonZero`].
 ///
@@ -239,7 +247,8 @@ impl Disconnect {
 /// - [`DecodeErrorKind::InvalidLength`] if the length indicator is 255 or is not permitted for the
 ///   TPDU. Also if a parameter passes the end of the header, or if a parameter that the decoder
 ///   reads has a length that is not permitted.
-/// - [`DecodeErrorKind::UnknownPdu`] if the TPDU is not a CR, a CC, a DT, or a DR.
+/// - [`DecodeErrorKind::UnknownPdu`] if the TPDU is not a CR, a CC, a DT, or a DR. The decoder does
+///   not support the TPDU error (ER), which X.224 permits in class 0.
 /// - [`DecodeErrorKind::InvalidValue`] if the exponent of the TPDU size is below 7 or above 13, or
 ///   if the preferred maximum size is zero or above `u32::MAX` octets.
 /// - [`DecodeErrorKind::Rejected`] in the strict mode for each deviation of the list above.
@@ -377,8 +386,14 @@ impl<'a> Connect<'a> {
                     let octets = units.checked_mul(PREFERRED_SIZE_UNIT).ok_or(bad_value)?;
                     self.preferred_max_tpdu_size = Some(octets);
                 }
-                // The other parameters that X.224 defines for a CR and a CC.
-                0x85..=0x89 | 0x8B | 0xC3..=0xC7 | 0xF2 => {}
+                // The other parameters that X.224 defines for a CR and a CC. Class 0 uses none.
+                0x85..=0x89 | 0x8B | 0xC3..=0xC7 | 0xF2 => {
+                    let class = self.class_options >> 4;
+                    if tpdu_code == CODE_CC && class == 0 {
+                        let deviation = Deviation::CotpParameterNotClass0 { code };
+                        ctx.tolerate(deviation, Layer::Cotp, code_offset)?;
+                    }
+                }
                 _ if tpdu_code == CODE_CR => {}
                 _ => {
                     let deviation = Deviation::CotpUnknownParameter { code };
@@ -901,12 +916,14 @@ mod tests {
 
     #[test]
     fn the_longest_header_has_a_length_indicator_of_254() {
-        let input = confirm(&[vec![0xC5, 246], vec![0; 246]].concat());
+        let input = confirm(&[vec![0xC2, 246], vec![0; 246]].concat());
         assert_eq!(input[0], 254);
+        let mut expected = Connect::new(1, 2);
+        expected.called_tsel = Some(&[0; 246]);
         for decoder in [strict, tolerant] {
             assert_eq!(
                 decoder(&input),
-                (Ok(Tpdu::ConnectConfirm(Connect::new(1, 2))), vec![])
+                (Ok(Tpdu::ConnectConfirm(expected)), vec![])
             );
         }
     }
@@ -937,11 +954,11 @@ mod tests {
             // No length octet.
             (&[0xC1], length(7)),
             (&[0x99], length(7)),
-            (&[0x85, 0x00, 0xC1], length(9)),
+            (&[0xC2, 0x00, 0xC1], length(9)),
             // The value passes the end of the header.
             (&[0xC1, 0x03, 0x00, 0x01], length(8)),
             (&[0x99, 0x01], length(8)),
-            (&[0x85, 0x01, 0x00, 0xC2, 0xFF, 0x00], length(11)),
+            (&[0xC1, 0x01, 0x00, 0xC2, 0xFF, 0x00], length(11)),
             // The length does not agree with the code.
             (&[0xC0, 0x00], length(8)),
             (&[0xC0, 0x02, 0x0A, 0x0A], length(8)),
@@ -1011,9 +1028,10 @@ mod tests {
                 },
             ),
             (
-                &[0xC2, 0x01, 0xAA, 0x85, 0x00, 0xC2, 0x00],
+                &[0xC2, 0x01, 0xAA, 0xC1, 0x00, 0xC2, 0x00],
                 12,
                 Connect {
+                    calling_tsel: Some(&[]),
                     called_tsel: Some(&[]),
                     ..empty
                 },
@@ -1086,7 +1104,8 @@ mod tests {
 
     #[test]
     fn an_unknown_parameter_is_a_deviation_only_in_a_connect_confirm() {
-        let not_read = [
+        // X.224 defines these parameters, and it does not use them in class 0.
+        let not_class_0 = [
             0x85, 0x86, 0x87, 0x88, 0x89, 0x8B, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xF2,
         ];
         let mut connect = Connect::new(1, 2);
@@ -1108,19 +1127,49 @@ mod tests {
             }
             let confirm = connection(0xD0, &parameters);
             let expected = Ok(Tpdu::ConnectConfirm(connect));
-            if not_read.contains(&code) {
-                assert_eq!(strict(&confirm), (expected, vec![]), "{code:02X}");
-                assert_eq!(tolerant(&confirm), (expected, vec![]), "{code:02X}");
+            let deviation = if not_class_0.contains(&code) {
+                Deviation::CotpParameterNotClass0 { code }
             } else {
-                let deviation = Deviation::CotpUnknownParameter { code };
-                let error = cotp_error(DecodeErrorKind::Rejected(deviation), 9);
-                assert_eq!(strict(&confirm), (Err(error), vec![]), "{code:02X}");
+                Deviation::CotpUnknownParameter { code }
+            };
+            let error = cotp_error(DecodeErrorKind::Rejected(deviation), 9);
+            assert_eq!(strict(&confirm), (Err(error), vec![]), "{code:02X}");
+            assert_eq!(
+                tolerant(&confirm),
+                (expected, vec![deviation]),
+                "{code:02X}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parameter_that_class_0_does_not_use_is_a_deviation_only_in_class_0() {
+        let deviation = Deviation::CotpParameterNotClass0 { code: 0x87 };
+        // The parameter occurs two times, and the decoder reports each one.
+        let mut input = confirm(&[0x87, 0x02, 0x00, 0x01, 0x87, 0x00]);
+        for class_options in 0..=u8::MAX {
+            input[6] = class_options;
+            let mut connect = Connect::new(1, 2);
+            connect.class_options = class_options;
+            let expected = Ok(Tpdu::ConnectConfirm(connect));
+            // The class is in the upper four bits, and the options are in the lower four.
+            if class_options < 0x10 {
+                let error = cotp_error(DecodeErrorKind::Rejected(deviation), 7);
+                assert_eq!(strict(&input), (Err(error), vec![]), "{class_options:02X}");
                 assert_eq!(
-                    tolerant(&confirm),
-                    (expected, vec![deviation]),
-                    "{code:02X}"
+                    tolerant(&input),
+                    (expected, vec![deviation, deviation]),
+                    "{class_options:02X}"
                 );
+            } else {
+                assert_eq!(strict(&input), (expected, vec![]), "{class_options:02X}");
+                assert_eq!(tolerant(&input), (expected, vec![]), "{class_options:02X}");
             }
+        }
+        // A parameter that passes the end of the header is an error, and not a deviation.
+        let error = cotp_error(DecodeErrorKind::InvalidLength, 8);
+        for decoder in [strict, tolerant] {
+            assert_eq!(decoder(&confirm(&[0x87, 0x01])), (Err(error), vec![]));
         }
     }
 

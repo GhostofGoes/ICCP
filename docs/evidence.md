@@ -62,6 +62,7 @@ For the reserved octet, the strict mode is stricter than the rule for a receiver
 | A real product sends the sequence number zero in each DT, as X.224 requires in class 0 | `Confirmed` | The reference capture and the Axon capture. ITU-T X.224 (11/95), 13.7.3 | `cotp`, `CotpDataSequenceNonZero` |
 | If a parameter occurs two times, a receiver uses the last value | `Unverified` | ITU-T X.224 (11/95), 13.2.3 | `cotp`, `CotpDuplicateParameter` |
 | A receiver ignores a parameter of a CR that X.224 does not define. In a CC, such a parameter is a protocol error | `Unverified` | ITU-T X.224 (11/95), 13.2.3 | `cotp`, `CotpUnknownParameter` |
+| A CC for class 0 has none of the parameters that X.224 does not use in class 0 | `Unverified` | ITU-T X.224 (11/95), 13.3.4 and 13.4.4 | `cotp`, `CotpParameterNotClass0` |
 | A session ACCEPT can arrive in two DT TPDUs | `Confirmed` | One capture that is a local reference. [Note 02][n02], section 1.8 | `cotp`, test `joins_an_accept_that_is_split_at_24_octets` |
 
 go-cotp also accepts the exponents 14 to 16 ([note 17][n17]). Both modes reject them.

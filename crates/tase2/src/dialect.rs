@@ -51,6 +51,12 @@ pub enum Deviation {
         /// The code of the parameter.
         code: u8,
     },
+    /// A COTP connection confirm (CC) for class 0 has a parameter that X.224 does not use in that
+    /// class.
+    CotpParameterNotClass0 {
+        /// The code of the parameter.
+        code: u8,
+    },
     /// A length in a session PDU has the form with three octets, but one octet is sufficient.
     SessionLengthNotShortest,
     /// A session PDU has a parameter that X.225 defines, but not for this PDU or not for this
@@ -104,6 +110,13 @@ impl fmt::Display for Deviation {
                 write!(
                     f,
                     "unknown parameter {code:#04X} in the COTP connection confirm"
+                )
+            }
+            Self::CotpParameterNotClass0 { code } => {
+                write!(
+                    f,
+                    "COTP connection confirm has the parameter {code:#04X}, \
+                     which class 0 does not use"
                 )
             }
             Self::SessionLengthNotShortest => {
@@ -254,6 +267,10 @@ mod tests {
         assert_eq!(
             Deviation::CotpUnknownParameter { code: 0x0A }.to_string(),
             "unknown parameter 0x0A in the COTP connection confirm"
+        );
+        assert_eq!(
+            Deviation::CotpParameterNotClass0 { code: 0x87 }.to_string(),
+            "COTP connection confirm has the parameter 0x87, which class 0 does not use"
         );
     }
 

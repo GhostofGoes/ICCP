@@ -1454,6 +1454,7 @@ The code differs from the task text above in the points of this table. The task 
 | 7 | In a CC, a parameter that X.224 does not define for it is the new deviation `CotpUnknownParameter`. The strict mode rejects it, and the tolerant mode skips it and reports it. In a CR, both modes skip it with no report. The test `applies_the_two_modes` uses a CR for it | X.224 tells a receiver to ignore an undefined parameter in a CR only |
 | 7 | A repeated parameter is the new deviation `CotpDuplicateParameter`, and the last value applies | X.224 tells a receiver to use the last value |
 | 7 | A preferred maximum TPDU size of zero is `InvalidValue` | X.224 requires a count of 1 or more |
+| 7 | A parameter that X.224 does not use in class 0 is the new deviation `CotpParameterNotClass0` in a CC with the class 0. The strict mode rejects it, and the tolerant mode skips it and reports it | X.224 permits no such parameter in that CC |
 | 8 | After an error on a TPDU without the EOT mark, the reassembler is not idle. It drops each TPDU up to and including the next EOT mark | The rest of a dropped TSDU otherwise comes out as a full TSDU |
 | 8 | The capacity of the buffer never goes above `max_tsdu_len` | A `Vec` doubles its capacity, so the buffer otherwise uses up to two times the limit |
 | 8 and 12 | `Reassembler` has the new function `tpdu_lost` | The dissector can lose a TPDU before the reassembler gets it |
