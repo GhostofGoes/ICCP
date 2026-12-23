@@ -125,7 +125,7 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
       - name: Install cargo-deny
-        uses: taiki-e/install-action@v2.90.16
+        uses: taiki-e/install-action@v2.90.17
         with:
           # Keep in sync with CARGO_DENY_VERSION in the Makefile.
           tool: cargo-deny@0.22.3
