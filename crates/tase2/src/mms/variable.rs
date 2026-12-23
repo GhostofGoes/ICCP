@@ -549,9 +549,9 @@ mod tests {
     use crate::mms::service::Request;
     use crate::mms::testutil::{
         LIMITS, MODES, arb_entry, arb_name, arb_result, assert_all_or_none, assert_ber_limits,
-        assert_both, assert_decodes_again, assert_deviations, ber_error, check_modes, decode_first,
-        domain_specific, element, for_each_change, id, request_pdu, run, tags_except,
-        unknown_fields, written,
+        assert_both, assert_data_limits, assert_decodes_again, assert_deviations, ber_error,
+        check_modes, decode_first, domain_specific, element, for_each_change, id, request_pdu, run,
+        tags_except, unknown_field, unknown_fields, written,
     };
     use crate::testdata::hex;
 
@@ -717,8 +717,15 @@ mod tests {
             result(&hex!("8000")),
             invalid(DecodeErrorKind::InvalidValue)
         );
-        assert_eq!(result(&hex!("a000")), invalid(DecodeErrorKind::InvalidTag));
-        assert_eq!(result(&hex!("8100")), invalid(DecodeErrorKind::InvalidTag));
+        // The tag of a failure, and the tags of the kinds of data.
+        let tags = [
+            0x80, 0xA1, 0xA2, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8D,
+            0x8E, 0x8F, 0x90, 0x91,
+        ];
+        for tag in tags_except(&tags) {
+            let input = [tag, 0x01, 0x0A];
+            assert_eq!(result(&input), invalid(DecodeErrorKind::InvalidTag));
+        }
     }
 
     #[test]
@@ -954,6 +961,9 @@ mod tests {
             (&hex!("a500a50205008100"), Some(&[]), &[(5, 11), (1, 15)]),
             (&hex!("8400a500"), None, &[(4, 9), (5, 11)]),
             (&hex!("850105"), None, &[(5, 9)]),
+            // The number of an alternate access in two other classes.
+            (&hex!("6500"), None, &[(5, 9)]),
+            (&hex!("e500"), None, &[(5, 9)]),
         ] {
             let input = list_of(&element(0x30, &[&hex!("a003800141"), rest].concat()));
             let variables = VariableList {
@@ -1066,6 +1076,29 @@ mod tests {
             .unwrap();
         assert_eq!((results.len(), results.is_empty()), (0, true));
         assert_eq!(results.iter().next(), None);
+    }
+
+    #[test]
+    fn a_view_from_encoded_items_follows_the_two_modes() {
+        // An entry with the name `.` and an unknown field.
+        let content = hex!("3007a00380012e8400");
+        let variables = VariableList {
+            content: &content,
+            len: 1,
+        };
+        let dot = Deviation::MmsIdentifierCharacter { octet: b'.' };
+        let deviations = [(dot, 4), (unknown_field(4), 7)];
+        assert_deviations(
+            VariableList::from_encoded,
+            &content,
+            &deviations,
+            &Ok(variables),
+        );
+    }
+
+    #[test]
+    fn a_view_from_encoded_items_has_the_data_limits_of_the_caller() {
+        assert_data_limits(AccessResults::from_encoded);
     }
 
     #[test]

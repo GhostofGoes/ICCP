@@ -465,8 +465,8 @@ mod tests {
     use crate::error::Layer;
     use crate::limits::Limits;
     use crate::mms::testutil::{
-        arb_bits, arb_integer, arb_static, assert_all_or_none, assert_ber_limits, ber_error,
-        element, for_each_change, tags_except, written,
+        arb_bits, arb_integer, arb_static, assert_all_or_none, assert_ber_limits,
+        assert_data_limits, ber_error, element, for_each_change, tags_except, written,
     };
     use crate::testdata::hex;
 
@@ -887,6 +887,11 @@ mod tests {
     }
 
     #[test]
+    fn a_view_from_encoded_items_has_the_data_limits_of_the_caller() {
+        assert_data_limits(DataList::from_encoded);
+    }
+
+    #[test]
     fn a_view_from_encoded_items_has_the_ber_limits_of_the_caller() {
         // A boolean, and a structure with a boolean.
         let content = hex!("830100a203830100");
@@ -902,14 +907,17 @@ mod tests {
             .with_max_mms_value_len(u32::MAX);
         let string = vec![0x41; 1_048_577];
         let long = [&[0x8A, 0x83, 0x10, 0x00, 0x01], &string[..]].concat();
-        let empty = [0x8A, 0x00].repeat(40_000);
+        let empty = [0x8A, 0x00].repeat(70_000);
         let wide = [&[0xA1, 0x80], &empty[..], &[0x00, 0x00]].concat();
         let content = [&nested_definite(39)[..], &long, &wide].concat();
         let list = list_with(&limits, &content).unwrap();
         let [deep, long, wide] = list.iter().collect::<Vec<_>>().try_into().unwrap();
         assert_eq!(levels_of(deep), 39);
         assert_eq!(long, Data::VisibleString(&string));
-        assert!(matches!(wide, Data::Array(items) if items.iter().count() == 40_000));
+        let Data::Array(items) = wide else {
+            panic!("not an array")
+        };
+        assert_eq!((items.len(), items.iter().count()), (70_000, 70_000));
     }
 
     #[test]

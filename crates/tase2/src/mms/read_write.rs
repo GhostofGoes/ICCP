@@ -1112,6 +1112,15 @@ mod tests {
         assert_eq!(result, expected);
     }
 
+    #[test]
+    fn a_view_counts_more_items_than_the_default_limit() {
+        let content = [0x81, 0x00].repeat(70_000);
+        let limits = LIMITS.with_max_ber_elements(u32::MAX);
+        let results = run(WriteResults::from_encoded, Mode::Strict, &limits, &content).0;
+        let results = results.unwrap();
+        assert_eq!((results.len(), results.iter().count()), (70_000, 70_000));
+    }
+
     /// Returns lists of results: an empty one, a short one, and one whose length has two octets.
     fn lists_of_results() -> [Vec<AccessResult<'static>>; 3] {
         let value = AccessResult::Success(Data::Integer(5));

@@ -983,10 +983,49 @@ mod tests {
     }
 
     #[test]
+    fn a_view_from_encoded_items_follows_the_two_modes() {
+        // A component with the name `.`, and the name of a type.
+        let dot = Deviation::MmsIdentifierCharacter { octet: b'.' };
+        let content = hex!("300780012ea1028300");
+        let components = Components {
+            content: &content,
+            len: 1,
+        };
+        assert_deviations(
+            Components::from_encoded,
+            &content,
+            &[(dot, 2)],
+            &Ok(components),
+        );
+        let element = &hex!("a00380012e");
+        assert_deviations(
+            TypeRef::from_encoded,
+            element,
+            &[(dot, 2)],
+            &Ok(TypeRef { element }),
+        );
+    }
+
+    #[test]
     fn a_view_from_encoded_items_has_the_ber_limits_of_the_caller() {
         // A component with a name and the type of a boolean.
         let content = hex!("3007800141a1028300");
         assert_ber_limits(Components::from_encoded, &content, (4, 3), 7);
+        // The type of an array of booleans.
+        let element = hex!("a107810101a2028300");
+        assert_ber_limits(TypeRef::from_encoded, &element, (4, 3), 7);
+    }
+
+    #[test]
+    fn the_encoder_applies_no_rule_to_the_name_of_a_component() {
+        let element = &[0x83, 0x00];
+        for (name, octets) in [
+            (&b""[..], &hex!("30068000a1028300")[..]),
+            (b".", &hex!("300780012ea1028300")),
+        ] {
+            let component = Component::new(Some(id(name)), TypeRef { element });
+            assert_eq!(written(|w| component.encode(w)), octets);
+        }
     }
 
     #[test]

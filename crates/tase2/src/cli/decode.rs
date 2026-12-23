@@ -1616,6 +1616,11 @@ mod tests {
                 &hex!("a1050201078b00"),
                 "confirmed-response invoke=7 defineNamedVariableList",
             ),
+            // A request with modifiers and a detail.
+            (
+                &hex!("a0120201073005a1038001058300bf4f03800109"),
+                "confirmed-request invoke=7 rename",
+            ),
             // The number 1 is `getNameList` in a confirmed PDU.
             (&hex!("a302a100"), "unconfirmed unsolicitedStatus"),
         ]);
@@ -1792,10 +1797,85 @@ mod tests {
     }
 
     #[test]
+    fn prints_the_error_and_the_deviation_of_an_mms_pdu() {
+        // An element that is not a PDU, and a request with an unknown field.
+        let (errors, mut lines) = decode_mms(&[&hex!("3000"), &hex!("a00702010782008f00")]);
+        assert_eq!(errors, 1);
+        lines.retain(|line| line.contains(" MMS "));
+        assert_eq!(
+            lines,
+            [
+                "3 caller ERROR MMS at offset 0: unknown PDU type",
+                "4 caller NOTE MMS at offset 7: unknown field with tag 15 in the MMS PDU",
+                "4 caller MMS confirmed-request invoke=7 identify",
+            ]
+        );
+    }
+
+    #[test]
     fn prints_counts_and_no_name() {
-        let identify = hex!("a111020107a20c800454455354810142820143");
-        let names = hex!("a113020107a10ea0091a04544553541a0142810100");
-        let pdus: [&[u8]; 3] = [REPORT_ACK, &identify, &names];
+        // Each PDU has the text `TEST` in another field.
+        let cases: [(&[u8], &str); 14] = [
+            (
+                REPORT_ACK,
+                "unconfirmed informationReport variables=2 results=2",
+            ),
+            (
+                &hex!("a111020107a20c800454455354810142820143"),
+                "confirmed-response invoke=7 identify",
+            ),
+            (
+                &hex!("a113020107a10ea0091a04544553541a0142810100"),
+                "confirmed-response invoke=7 getNameList names=2",
+            ),
+            // The domain, and the name to continue after.
+            (
+                &hex!("a018020107a113a003800100a106810454455354820454455354"),
+                "confirmed-request invoke=7 getNameList",
+            ),
+            (
+                &hex!("a013020107ac0ea10c1a04544553541a0454455354"),
+                "confirmed-request invoke=7 getNamedVariableListAttributes list",
+            ),
+            (
+                &hex!("a017020107a412a110a10ea10c1a04544553541a0454455354"),
+                "confirmed-request invoke=7 read list",
+            ),
+            (
+                &hex!("a10d020107a408a1068a0454455354"),
+                "confirmed-response invoke=7 read results=1",
+            ),
+            (
+                &hex!("a015020107a610a00ea10c1a04544553541a0454455354"),
+                "confirmed-request invoke=7 getVariableAccessAttributes",
+            ),
+            (
+                &hex!("a11a020107a615800100a210a00ea10c1a04544553541a0454455354"),
+                "confirmed-response invoke=7 getVariableAccessAttributes",
+            ),
+            (
+                &hex!("a01c020107ab17a10c1a04544553541a0454455354a0073005a003800141"),
+                "confirmed-request invoke=7 defineNamedVariableList variables=1",
+            ),
+            (
+                &hex!("a01e020107ad19800102a10ea10c1a04544553541a0454455354820454455354"),
+                "confirmed-request invoke=7 deleteNamedVariableList names=1",
+            ),
+            (
+                &hex!("a322a220a00ea10c1a04544553541a0454455354a103800142820140a406800400000001"),
+                "unconfirmed eventNotification",
+            ),
+            // The description of an error, and a service that the codec does not decode.
+            (
+                &hex!("a210800107a20ba003870102820454455354"),
+                "confirmed-error invoke=7 class=access code=object-non-existent",
+            ),
+            (
+                &hex!("a009020107830454455354"),
+                "confirmed-request invoke=7 rename",
+            ),
+        ];
+        let pdus = cases.map(|(pdu, _)| pdu);
         for pdu in pdus {
             assert!(pdu.windows(4).any(|octets| octets == b"TEST"));
         }
@@ -1806,14 +1886,9 @@ mod tests {
             assert!(!lines.concat().contains(name));
         }
         lines.retain(|line| line.contains(" MMS "));
-        assert_eq!(
-            lines,
-            [
-                "3 caller MMS unconfirmed informationReport variables=2 results=2",
-                "4 caller MMS confirmed-response invoke=7 identify",
-                "5 caller MMS confirmed-response invoke=7 getNameList names=2",
-            ]
-        );
+        let expected = (3..).zip(cases);
+        let expected = expected.map(|(packet, (_, text))| format!("{packet} caller MMS {text}"));
+        assert_eq!(lines, expected.collect::<Vec<_>>());
     }
 
     /// A pipe with no reader, which counts the calls of `write`.

@@ -1114,7 +1114,7 @@ mod tests {
     use crate::error::Layer;
     use crate::mms::service::{Request, Response, UnconfirmedService};
     use crate::mms::testutil::{
-        LIMITS, arb_event, arb_object_request, arb_object_response, assert_all_or_none,
+        LIMITS, MODES, arb_event, arb_object_request, arb_object_response, assert_all_or_none,
         assert_ber_limits, assert_both, assert_decodes_again, assert_deviations, assert_not_longer,
         ber_error, check_modes, confirmed, domain_specific, element, for_each_change, id,
         request_pdu, response_pdu, run, strict, tags_except, unknown_fields, view, written,
@@ -2406,6 +2406,33 @@ mod tests {
     }
 
     #[test]
+    fn a_type_in_a_pdu_has_at_most_seven_nested_structures() {
+        // Each structure has one component with no name.
+        let nested = |levels: u8, ty: &[u8]| {
+            let tags = [0xA1, 0x30, 0xA1, 0xA2].repeat(levels.into());
+            let ty = tags.iter().fold(ty.to_vec(), |ty, tag| element(*tag, &ty));
+            let fields = [&hex!("800100")[..], &element(0xA2, &ty)].concat();
+            confirmed(0xA1, &element(0xA6, &fields))
+        };
+        let too_deep = DecodeErrorKind::DepthExceeded;
+        for (ty, largest) in [
+            (&hex!("8300")[..], 7),
+            (&hex!("850120"), 7),
+            // A floating-point type, an array of booleans, and the name of a type.
+            (&hex!("a706020120020108"), 6),
+            (&hex!("a107810101a2028300"), 6),
+            (&hex!("a003800141"), 6),
+        ] {
+            for mode in MODES {
+                assert!(run(decode, mode, &LIMITS, &nested(largest, ty)).0.is_ok());
+                let input = nested(largest.saturating_add(1), ty);
+                let error = run(decode, mode, &LIMITS, &input).0.err().unwrap();
+                assert_eq!((error.kind, error.layer), (too_deep, Layer::Ber));
+            }
+        }
+    }
+
+    #[test]
     fn a_view_from_encoded_items_examines_them() {
         let truncated = |offset| ber_error(DecodeErrorKind::Truncated, offset);
         let error = |kind, offset| mms_error(kind, offset);
@@ -2477,6 +2504,24 @@ mod tests {
         let list = list.unwrap();
         assert_eq!((list.len(), list.is_empty()), (0, true));
         assert_eq!(list.iter().next(), None);
+    }
+
+    #[test]
+    fn a_view_from_encoded_items_follows_the_two_modes() {
+        // The second item is the name `.`.
+        let dot = Deviation::MmsIdentifierCharacter { octet: b'.' };
+        let content = hex!("1a01411a012e");
+        let list = Identifiers {
+            content: &content,
+            len: 2,
+        };
+        assert_deviations(Identifiers::from_encoded, &content, &[(dot, 3)], &Ok(list));
+        let content = hex!("80014182012e");
+        let list = ObjectNames {
+            content: &content,
+            len: 2,
+        };
+        assert_deviations(ObjectNames::from_encoded, &content, &[(dot, 3)], &Ok(list));
     }
 
     #[test]

@@ -1038,7 +1038,7 @@ mod tests {
 
     /// Returns PDUs with optional fields, with the largest numbers, and with a service number that
     /// needs a longer tag.
-    fn larger_pdus() -> [(&'static [u8], Pdu<'static>); 7] {
+    fn larger_pdus() -> [(&'static [u8], Pdu<'static>); 8] {
         [
             (
                 &hex!("a0120201073005a1038001058300bf4f03800109"),
@@ -1085,6 +1085,13 @@ mod tests {
                 Pdu::ConfirmedError(ConfirmedError {
                     invoke_id: u32::MAX,
                     modifier_position: Some(u32::MAX),
+                    ..ERROR
+                }),
+            ),
+            (
+                &hex!("a20d800107810100a205a003870102"),
+                Pdu::ConfirmedError(ConfirmedError {
+                    modifier_position: Some(0),
                     ..ERROR
                 }),
             ),

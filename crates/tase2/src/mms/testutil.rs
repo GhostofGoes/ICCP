@@ -144,6 +144,27 @@ pub(super) fn assert_ber_limits<'a, T: Debug + PartialEq>(
     }
 }
 
+/// Asserts that a function that makes a view of data applies the two data limits of its caller.
+#[track_caller]
+pub(super) fn assert_data_limits<T: Debug + PartialEq>(decode: Decode<'_, T>) {
+    // A structure with a string of two octets.
+    let content = &hex!("a2048a024142");
+    let exact = LIMITS.with_max_mms_data_depth(2).with_max_mms_value_len(2);
+    for mode in MODES {
+        assert!(run(decode, mode, &exact, content).0.is_ok());
+        for (limits, kind) in [
+            (
+                exact.with_max_mms_data_depth(1),
+                DecodeErrorKind::DepthExceeded,
+            ),
+            (exact.with_max_mms_value_len(1), DecodeErrorKind::SizeLimit),
+        ] {
+            let expected = Err(mms_error(kind, 2));
+            assert_eq!(run(decode, mode, &limits, content).0, expected);
+        }
+    }
+}
+
 /// Decodes the input in both modes, and asserts the rules that apply to each input. Returns the
 /// value of the tolerant mode. If the strict mode also gives a value, the two are equal.
 pub(super) fn check_modes<'a, T: Debug + PartialEq>(
