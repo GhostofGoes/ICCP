@@ -406,3 +406,5 @@ The order is the decision N11. Each milestone ends with passing tests and update
 | [16](research/16-blog-posts.md) | Blog posts and support articles |
 | [17](research/17-more-implementations-and-forums.md) | More implementations, the N3uron demo, and forum records |
 | [19](research/19-icsnpp-iccp-review.md) | Review of the `icsnpp-iccp` parser |
+| [20](research/20-mms-service-encodings.md) | MMS service encodings, errors, types, and peer behavior |
+| [21](research/21-peer-programs-for-tests.md) | Peer programs for the tests, with their build and run steps |
