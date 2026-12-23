@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1c35257c5b66e0808b043a4698b761d0b5087a60437fd9b9be385414f235ca5f # shrinks to (max_len, max_fragments) = (1, 2), tpdus = [(false, 0, [0])]

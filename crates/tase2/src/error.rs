@@ -66,7 +66,8 @@ pub enum DecodeErrorKind {
     /// over the limit of the [`Budget`](crate::ber::Budget).
     #[error("number of elements is over the limit")]
     ElementLimit,
-    /// A size or a count is over its limit in [`Limits`](crate::limits::Limits).
+    /// A size or a count is over its limit in [`Limits`](crate::limits::Limits), or there is no
+    /// memory for the data.
     #[error("size is over the limit")]
     SizeLimit,
     /// The data has more fragments than

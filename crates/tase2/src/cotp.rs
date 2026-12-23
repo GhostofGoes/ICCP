@@ -2,7 +2,7 @@
 
 //! COTP, the transport layer (X.224, class 0).
 //!
-//! Each TPDU is the payload of one TPKT.
+//! Each TPDU is the payload of one TPKT. A [`Reassembler`] joins the payloads of the data TPDUs.
 //!
 //! ```
 //! use tase2::ber::Writer;
@@ -29,9 +29,14 @@
 //! # Ok::<(), Box<dyn core::error::Error>>(())
 //! ```
 
+use alloc::vec::Vec;
+use core::fmt;
+use core::mem;
+
 use crate::ber::Writer;
 use crate::dialect::{DecodeCtx, Deviation};
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
+use crate::limits::Limits;
 
 const CODE_CR: u8 = 0xE0;
 const CODE_CC: u8 = 0xD0;
@@ -492,16 +497,163 @@ const fn data_header(eot: bool, sequence: u8) -> [u8; 3] {
     [2, CODE_DT, if eot { sequence | EOT } else { sequence }]
 }
 
+/// Joins the payloads of data TPDUs into TSDUs. A TSDU is one message of the session layer.
+///
+/// Use one reassembler for each direction of a connection.
+///
+/// The buffer grows only for octets that arrived. It keeps its capacity, so that the next TSDU can
+/// use the same memory. The capacity is at most the largest [`max_tsdu_len`](Limits::max_tsdu_len)
+/// of the calls so far. To release the memory, drop the reassembler.
+///
+/// An error drops the full TSDU. If the TPDU that fails has no EOT mark, the reassembler goes into
+/// a discard state: it drops each TPDU up to and including the next one with the EOT mark. In that
+/// state, it is not idle. A caller that continues after an error therefore never gets octets of a
+/// dropped TSDU, unless it calls [`reset`](Self::reset), which ends the state.
+///
+/// ```
+/// use tase2::cotp::{Data, Reassembler};
+/// use tase2::limits::Limits;
+///
+/// let limits = Limits::default();
+/// let mut reassembler = Reassembler::new();
+/// assert_eq!(reassembler.push(&Data::new(false, &[1, 2]), &limits)?, None);
+/// assert_eq!(reassembler.push(&Data::new(true, &[3]), &limits)?, Some(&[1, 2, 3][..]));
+/// # Ok::<(), tase2::error::DecodeError>(())
+/// ```
+#[derive(Default)]
+pub struct Reassembler {
+    /// The payloads of the TPDUs in the state `Joining`. In the other states, the octets are left
+    /// from an earlier TSDU.
+    buffer: Vec<u8>,
+    state: State,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+enum State {
+    /// The next TPDU starts a TSDU.
+    #[default]
+    Idle,
+    /// The buffer holds the start of a TSDU, from this number of TPDUs.
+    Joining { fragments: u16 },
+    /// An error dropped the start of a TSDU. Its last TPDU did not arrive yet.
+    Discarding,
+}
+
+impl Reassembler {
+    /// Makes an idle reassembler. It allocates no memory.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            buffer: Vec::new(),
+            state: State::Idle,
+        }
+    }
+
+    /// Adds one data TPDU. Returns the complete TSDU after a TPDU with the EOT mark, and `None`
+    /// after each other TPDU.
+    ///
+    /// A TSDU in one TPDU is returned with no copy. A TPDU can have no payload, and a TSDU can have
+    /// a length of zero. The function ignores [`Data::sequence`].
+    ///
+    /// In the discard state, the function drops the TPDU and returns `None`. It applies no limit. A
+    /// TPDU with the EOT mark ends the state, and the reassembler is then idle.
+    ///
+    /// # Errors
+    ///
+    /// An error drops this TPDU and the ones before it. If this TPDU has the EOT mark, the
+    /// reassembler is then idle. If not, it is in the discard state.
+    ///
+    /// The offset of an error is 0. If both errors of this list are possible, the first one
+    /// applies.
+    ///
+    /// - [`DecodeErrorKind::FragmentLimit`] if the TSDU has more TPDUs than
+    ///   [`Limits::max_tsdu_fragments`]. A TPDU with no payload counts.
+    /// - [`DecodeErrorKind::SizeLimit`] if the TSDU is longer than [`Limits::max_tsdu_len`], or if
+    ///   there is no memory for it.
+    pub fn push<'s>(
+        &'s mut self,
+        data: &Data<'s>,
+        limits: &Limits,
+    ) -> Result<Option<&'s [u8]>, DecodeError> {
+        // This state applies after each return except the last one.
+        let next = if data.eot {
+            State::Idle
+        } else {
+            State::Discarding
+        };
+        let fragments = match mem::replace(&mut self.state, next) {
+            State::Idle => {
+                self.buffer.clear();
+                0
+            }
+            State::Joining { fragments } => fragments,
+            State::Discarding => return Ok(None),
+        };
+        if fragments >= limits.max_tsdu_fragments {
+            return Err(error(DecodeErrorKind::FragmentLimit, 0));
+        }
+        let over_size = error(DecodeErrorKind::SizeLimit, 0);
+        let max_len = usize::try_from(limits.max_tsdu_len).unwrap_or(usize::MAX);
+        let len = self.buffer.len().saturating_add(data.payload.len());
+        if len > max_len {
+            return Err(over_size);
+        }
+        if data.eot && fragments == 0 {
+            return Ok(Some(data.payload));
+        }
+        let capacity = self.buffer.capacity();
+        if len > capacity {
+            // `try_reserve` can double the capacity past the limit.
+            let target = capacity.saturating_mul(2).max(len).min(max_len);
+            self.buffer
+                .try_reserve_exact(target.saturating_sub(self.buffer.len()))
+                .map_err(|_| over_size)?;
+        }
+        self.buffer.extend_from_slice(data.payload);
+        if data.eot {
+            return Ok(Some(&self.buffer));
+        }
+        self.state = State::Joining {
+            fragments: fragments.saturating_add(1),
+        };
+        Ok(None)
+    }
+
+    /// Returns `true` if the next TPDU starts a new TSDU. It is `false` in the discard state.
+    #[must_use]
+    pub const fn is_idle(&self) -> bool {
+        matches!(self.state, State::Idle)
+    }
+
+    /// Drops the TPDUs of a TSDU that is not complete, and ends the discard state. The buffer keeps
+    /// its capacity.
+    ///
+    /// The next TPDU then starts a new TSDU, even if the peer sent it as a part of the dropped one.
+    pub fn reset(&mut self) {
+        self.state = State::Idle;
+    }
+}
+
+/// Shows the state without the octets of the buffer.
+impl fmt::Debug for Reassembler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reassembler")
+            .field("state", &self.state)
+            .field("capacity", &self.buffer.capacity())
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use proptest::bool::weighted;
     use proptest::collection::vec;
     use proptest::option;
     use proptest::prelude::*;
-    use proptest::sample::select;
+    use proptest::sample::{Index, select};
 
     use super::*;
     use crate::dialect::Mode;
-    use crate::limits::Limits;
     use crate::testdata::{ACCEPT, CC, CONNECT, CR, DATA};
 
     type Decoder = fn(&[u8]) -> (Result<Tpdu<'_>, DecodeError>, Vec<Deviation>);
@@ -1265,6 +1417,426 @@ mod tests {
         }
     }
 
+    /// The payloads of the TPDUs of one TSDU.
+    type Parts<'a> = &'a [&'a [u8]];
+
+    fn tsdu_limits(max_tsdu_len: u32, max_tsdu_fragments: u16) -> Limits {
+        Limits {
+            max_tsdu_len,
+            max_tsdu_fragments,
+            ..Limits::default()
+        }
+    }
+
+    /// Pushes the parts as the TPDUs of one TSDU within the default limits, and returns the TSDU.
+    fn join(r: &mut Reassembler, parts: Parts<'_>) -> Vec<u8> {
+        let limits = Limits::default();
+        let (last, first) = parts.split_last().unwrap();
+        for part in first {
+            assert_eq!(r.push(&Data::new(false, part), &limits), Ok(None));
+            assert!(!r.is_idle());
+        }
+        let tsdu = r.push(&Data::new(true, last), &limits);
+        let tsdu = tsdu.unwrap().unwrap().to_vec();
+        assert!(r.is_idle());
+        tsdu
+    }
+
+    #[test]
+    fn a_single_tpdu_is_returned_with_no_copy() {
+        let mut r = Reassembler::new();
+        let payload = [1u8, 2, 3];
+        let out = r
+            .push(
+                &Data {
+                    eot: true,
+                    sequence: 0,
+                    payload: &payload,
+                },
+                &Limits::default(),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(core::ptr::eq(out.as_ptr(), payload.as_ptr()));
+        assert!(r.is_idle());
+        assert_eq!(r.buffer.capacity(), 0);
+    }
+
+    #[test]
+    fn joins_an_accept_that_is_split_at_24_octets() {
+        let accept = ACCEPT;
+        let (first, second) = (&accept[..24], &accept[24..]);
+        let mut r = Reassembler::new();
+        assert_eq!(
+            r.push(
+                &Data {
+                    eot: false,
+                    sequence: 0,
+                    payload: first
+                },
+                &Limits::default()
+            )
+            .unwrap(),
+            None
+        );
+        assert!(!r.is_idle());
+        assert_eq!(
+            r.push(
+                &Data {
+                    eot: true,
+                    sequence: 0,
+                    payload: second
+                },
+                &Limits::default()
+            )
+            .unwrap(),
+            Some(accept)
+        );
+        assert!(r.is_idle());
+    }
+
+    #[test]
+    fn enforces_the_two_limits() {
+        let limits = Limits {
+            max_tsdu_len: 4,
+            max_tsdu_fragments: 2,
+            ..Limits::default()
+        };
+        let mut r = Reassembler::new();
+        let part = Data {
+            eot: false,
+            sequence: 0,
+            payload: &[0u8; 3],
+        };
+        assert!(r.push(&part, &limits).is_ok());
+        assert_eq!(
+            r.push(&part, &limits).unwrap_err().kind,
+            DecodeErrorKind::SizeLimit
+        );
+        r.reset();
+        let small = Data {
+            eot: false,
+            sequence: 0,
+            payload: &[0u8; 1],
+        };
+        assert!(r.push(&small, &limits).is_ok());
+        assert!(r.push(&small, &limits).is_ok());
+        assert_eq!(
+            r.push(&small, &limits).unwrap_err().kind,
+            DecodeErrorKind::FragmentLimit
+        );
+    }
+
+    #[test]
+    fn a_tsdu_can_reach_each_limit_and_not_pass_it() {
+        let size = Some(DecodeErrorKind::SizeLimit);
+        let count = Some(DecodeErrorKind::FragmentLimit);
+        // Each row has the two limits, the parts, and the error of the last part.
+        let cases: [(u32, u16, Parts<'_>, _); 12] = [
+            // One TPDU.
+            (6, 3, &[&[1, 2, 3, 4, 5, 6]], None),
+            (6, 3, &[&[1, 2, 3, 4, 5, 6, 7]], size),
+            (6, 1, &[&[1]], None),
+            (6, 0, &[&[1]], count),
+            (0, 1, &[&[]], None),
+            (0, 1, &[&[1]], size),
+            // More than one TPDU.
+            (6, 3, &[&[1, 2, 3], &[4, 5, 6]], None),
+            (6, 3, &[&[1, 2, 3], &[4, 5, 6, 7]], size),
+            (6, 3, &[&[1], &[2], &[3]], None),
+            (6, 3, &[&[1], &[2], &[3], &[4]], count),
+            // A TPDU with no payload is a fragment.
+            (6, 3, &[&[], &[], &[]], None),
+            (6, 3, &[&[], &[], &[], &[]], count),
+        ];
+        for (max_len, max_fragments, parts, error) in cases {
+            let limits = tsdu_limits(max_len, max_fragments);
+            let (last, first) = parts.split_last().unwrap();
+            let tsdu = parts.concat();
+            for eot in [false, true] {
+                let mut r = Reassembler::new();
+                for part in first {
+                    assert_eq!(r.push(&Data::new(false, part), &limits), Ok(None));
+                }
+                let expected = match error {
+                    Some(kind) => Err(cotp_error(kind, 0)),
+                    None => Ok(eot.then_some(&tsdu[..])),
+                };
+                assert_eq!(
+                    r.push(&Data::new(eot, last), &limits),
+                    expected,
+                    "{parts:?}, {eot}"
+                );
+                assert_eq!(r.is_idle(), eot, "{parts:?}, {eot}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_largest_fragment_limit_applies() {
+        let limits = tsdu_limits(1, u16::MAX);
+        let mut r = Reassembler::new();
+        for _ in 0..u16::MAX {
+            assert_eq!(r.push(&Data::new(false, &[]), &limits), Ok(None));
+        }
+        assert_eq!(
+            r.push(&Data::new(false, &[]), &limits),
+            Err(cotp_error(DecodeErrorKind::FragmentLimit, 0))
+        );
+    }
+
+    #[test]
+    fn a_tpdu_with_no_payload_is_a_part_of_a_tsdu() {
+        let mut r = Reassembler::new();
+        let cases: [(Parts<'_>, &[u8]); 6] = [
+            (&[&[1, 2], &[], &[3]], &[1, 2, 3]),
+            (&[&[], &[1, 2]], &[1, 2]),
+            (&[&[1, 2], &[]], &[1, 2]),
+            (&[&[]], &[]),
+            (&[&[], &[]], &[]),
+            (&[&[], &[], &[]], &[]),
+        ];
+        for (parts, tsdu) in cases {
+            assert_eq!(join(&mut r, parts), tsdu, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_drops_the_tsdu_and_keeps_the_capacity() {
+        let limits = tsdu_limits(100, 3);
+        let too_long = [0xEE; 101];
+        let next_tsdus: [Parts<'_>; 2] = [&[&[1, 2], &[3]], &[&[1, 2, 3]]];
+        // A number of TPDUs with 30 octets each come before the TPDU that fails.
+        for (stored, payload, kind) in [
+            (0, &too_long[..], DecodeErrorKind::SizeLimit),
+            (1, &too_long[..71], DecodeErrorKind::SizeLimit),
+            (2, &too_long[..41], DecodeErrorKind::SizeLimit),
+            (3, &too_long[..1], DecodeErrorKind::FragmentLimit),
+        ] {
+            for eot in [false, true] {
+                for next in next_tsdus {
+                    let mut r = Reassembler::new();
+                    for _ in 0..stored {
+                        let part = Data::new(false, &[0xEE; 30]);
+                        assert_eq!(r.push(&part, &limits), Ok(None));
+                    }
+                    let capacity = r.buffer.capacity();
+                    assert!(capacity >= stored * 30);
+                    assert_eq!(
+                        r.push(&Data::new(eot, payload), &limits),
+                        Err(cotp_error(kind, 0)),
+                        "{stored}, {eot}"
+                    );
+                    if !eot {
+                        let last = Data::new(true, &[0xEE; 5]);
+                        assert_eq!(r.push(&last, &limits), Ok(None), "{stored}");
+                    }
+                    assert!(r.is_idle());
+                    assert_eq!(r.buffer.capacity(), capacity);
+                    assert_eq!(join(&mut r, next), [1, 2, 3], "{stored}, {eot}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_tsdu_over_the_fragment_limit_is_not_a_tsdu() {
+        let limits = Limits::default();
+        let mut r = Reassembler::new();
+        let part = Data::new(false, &[0xEE]);
+        for _ in 0..256 {
+            assert_eq!(r.push(&part, &limits), Ok(None));
+        }
+        assert_eq!(
+            r.push(&part, &limits),
+            Err(cotp_error(DecodeErrorKind::FragmentLimit, 0))
+        );
+        let last = Data::new(true, DATA);
+        assert_eq!(r.push(&last, &limits), Ok(None));
+        assert_eq!(r.push(&last, &limits), Ok(Some(DATA)));
+    }
+
+    #[test]
+    fn the_rest_of_a_tsdu_over_the_size_limit_is_discarded() {
+        let limits = tsdu_limits(10, 3);
+        let size = Err(cotp_error(DecodeErrorKind::SizeLimit, 0));
+        for (first, results) in [
+            (&[0xEE; 8][..], &[Ok(None), size][..]),
+            (&[0xEE; 11], &[size]),
+        ] {
+            let mut r = Reassembler::new();
+            for &result in results {
+                assert_eq!(r.push(&Data::new(false, first), &limits), result);
+            }
+            let capacity = r.buffer.capacity();
+            // These TPDUs are over both limits.
+            for _ in 0..5 {
+                assert_eq!(r.push(&Data::new(false, &[0xEE; 11]), &limits), Ok(None));
+                assert!(!r.is_idle());
+            }
+            assert_eq!(r.push(&Data::new(true, DATA), &limits), Ok(None));
+            assert!(r.is_idle());
+            assert_eq!(r.buffer.capacity(), capacity);
+            assert_eq!(join(&mut r, &[&[1, 2], &[3]]), [1, 2, 3]);
+        }
+    }
+
+    #[test]
+    fn after_an_error_on_the_last_tpdu_the_next_one_starts_a_tsdu() {
+        let limits = tsdu_limits(10, 2);
+        for (stored, payload, kind) in [
+            (1, &[0xEE; 9][..], DecodeErrorKind::SizeLimit),
+            (2, &[0xEE], DecodeErrorKind::FragmentLimit),
+        ] {
+            let mut r = Reassembler::new();
+            for _ in 0..stored {
+                assert_eq!(r.push(&Data::new(false, &[0xEE; 2]), &limits), Ok(None));
+            }
+            assert_eq!(
+                r.push(&Data::new(true, payload), &limits),
+                Err(cotp_error(kind, 0))
+            );
+            assert!(r.is_idle());
+            assert_eq!(
+                r.push(&Data::new(true, DATA), &limits.with_max_tsdu_len(100)),
+                Ok(Some(DATA))
+            );
+        }
+    }
+
+    #[test]
+    fn reset_ends_the_discard_state() {
+        let limits = tsdu_limits(10, 2);
+        let mut r = Reassembler::new();
+        assert!(r.push(&Data::new(false, &[0xEE; 11]), &limits).is_err());
+        assert!(!r.is_idle());
+        r.reset();
+        assert!(r.is_idle());
+        assert_eq!(join(&mut r, &[&[1, 2], &[3]]), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_second_tsdu_uses_the_same_buffer() {
+        let mut r = Reassembler::default();
+        assert!(r.is_idle());
+        assert_eq!(join(&mut r, &[&ACCEPT[..24], &ACCEPT[24..]]), ACCEPT);
+        let capacity = r.buffer.capacity();
+        assert_eq!(join(&mut r, &[&[1, 2], &[3], &[4]]), [1, 2, 3, 4]);
+        assert_eq!(join(&mut r, &[&[5, 6]]), [5, 6]);
+        assert_eq!(join(&mut r, &[&[7], &[8]]), [7, 8]);
+        assert_eq!(r.buffer.capacity(), capacity);
+    }
+
+    #[test]
+    fn the_buffer_grows_only_for_octets_that_arrived() {
+        let mut r = Reassembler::new();
+        let mut capacities = vec![];
+        for count in 1..=256 {
+            let part = Data::new(false, &[0; 100]);
+            assert_eq!(r.push(&part, &Limits::default()), Ok(None));
+            let (len, capacity) = (count * 100, r.buffer.capacity());
+            assert!((len..=len * 2).contains(&capacity), "{len}, {capacity}");
+            capacities.push(capacity);
+        }
+        // The buffer doubles, so it grows one time for 100 octets and 8 times up to 25,600.
+        capacities.dedup();
+        assert!(capacities.len() <= 9, "{capacities:?}");
+    }
+
+    #[test]
+    fn a_tsdu_at_the_size_limit_keeps_the_capacity_within_it() {
+        let limits = tsdu_limits(1_000, 100);
+        let mut r = Reassembler::new();
+        for _ in 1..100 {
+            assert_eq!(r.push(&Data::new(false, &[7; 10]), &limits), Ok(None));
+        }
+        let tsdu = r.push(&Data::new(true, &[7; 10]), &limits);
+        assert_eq!(tsdu, Ok(Some(&[7; 1_000][..])));
+        assert!(r.buffer.capacity() <= 1_000, "{}", r.buffer.capacity());
+    }
+
+    #[test]
+    fn a_tsdu_over_the_size_limit_keeps_the_capacity_within_it() {
+        let limits = tsdu_limits(1_000, 100);
+        for eot in [false, true] {
+            let mut r = Reassembler::new();
+            for _ in 1..100 {
+                assert_eq!(r.push(&Data::new(false, &[7; 10]), &limits), Ok(None));
+            }
+            assert_eq!(
+                r.push(&Data::new(eot, &[7; 11]), &limits),
+                Err(cotp_error(DecodeErrorKind::SizeLimit, 0))
+            );
+            assert!(r.buffer.capacity() <= 1_000, "{}", r.buffer.capacity());
+        }
+    }
+
+    #[test]
+    fn a_smaller_size_limit_keeps_the_capacity() {
+        let mut r = Reassembler::new();
+        let part = Data::new(false, &[7; 100]);
+        assert_eq!(r.push(&part, &tsdu_limits(100, 2)), Ok(None));
+        r.reset();
+        let capacity = r.buffer.capacity();
+        let smaller = tsdu_limits(20, 2);
+        assert_eq!(r.push(&Data::new(false, &[1; 10]), &smaller), Ok(None));
+        let tsdu = r.push(&Data::new(true, &[1; 10]), &smaller);
+        assert_eq!(tsdu, Ok(Some(&[1; 20][..])));
+        assert_eq!(r.buffer.capacity(), capacity);
+    }
+
+    #[test]
+    fn reset_drops_the_tpdus_of_a_tsdu() {
+        let mut r = Reassembler::new();
+        let part = Data::new(false, &[0xEE; 30]);
+        assert_eq!(r.push(&part, &Limits::default()), Ok(None));
+        let capacity = r.buffer.capacity();
+        assert!(!r.is_idle());
+        r.reset();
+        assert!(r.is_idle());
+        assert_eq!(r.buffer.capacity(), capacity);
+        assert_eq!(join(&mut r, &[&[1, 2], &[3]]), [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_reassembler_ignores_the_sequence_number() {
+        let limits = Limits::default();
+        let mut r = Reassembler::new();
+        for (sequence, payload) in [(5, &[1]), (127, &[2]), (5, &[3])] {
+            let part = Data {
+                eot: false,
+                sequence,
+                payload,
+            };
+            assert_eq!(r.push(&part, &limits), Ok(None));
+        }
+        let last = Data {
+            eot: true,
+            sequence: 1,
+            payload: &[4],
+        };
+        assert_eq!(r.push(&last, &limits), Ok(Some(&[1, 2, 3, 4][..])));
+    }
+
+    #[test]
+    fn the_debug_output_of_a_reassembler_has_no_octets() {
+        let [first, second] = [[1; 5], [2; 5]].map(|payload| {
+            let (mut r, limits) = (Reassembler::new(), tsdu_limits(5, 2));
+            let part = Data::new(false, &payload);
+            assert_eq!(r.push(&part, &limits), Ok(None));
+            let joining = format!("{r:?}");
+            assert!(r.push(&part, &limits).is_err());
+            [joining, format!("{r:?}")]
+        });
+        assert_eq!(first, second);
+        let [joining, discarding] = first;
+        assert!(
+            joining.contains("state: Joining { fragments: 1 }"),
+            "{joining}"
+        );
+        assert!(discarding.contains("state: Discarding"), "{discarding}");
+    }
+
     /// Decodes the input in both modes, and examines the rules that apply to each input.
     fn check(input: &[u8]) {
         let (in_strict, in_tolerant) = (strict(input), tolerant(input));
@@ -1380,6 +1952,68 @@ mod tests {
             };
             let input = encoded(&tpdu).unwrap();
             prop_assert_eq!(strict(&input), (Ok(tpdu), vec![]));
+        }
+
+        #[test]
+        fn a_tsdu_that_is_cut_into_fragments_is_joined_again(
+            tsdus in vec((vec(any::<u8>(), 0..=2_000), vec(any::<Index>(), 0..=20)), 1..=3),
+        ) {
+            let mut r = Reassembler::new();
+            for (tsdu, cuts) in &tsdus {
+                let positions = tsdu.len().checked_add(1).unwrap();
+                let mut cuts: Vec<_> = cuts.iter().map(|cut| cut.index(positions)).collect();
+                cuts.sort_unstable();
+                let limits = tsdu_limits(
+                    u32::try_from(tsdu.len()).unwrap(),
+                    u16::try_from(cuts.len()).unwrap().checked_add(1).unwrap(),
+                );
+                let mut start = 0;
+                for cut in cuts {
+                    let part = Data::new(false, &tsdu[start..cut]);
+                    prop_assert_eq!(r.push(&part, &limits), Ok(None));
+                    start = cut;
+                }
+                let last = Data::new(true, &tsdu[start..]);
+                prop_assert_eq!(r.push(&last, &limits), Ok(Some(&tsdu[..])));
+            }
+        }
+
+        #[test]
+        fn no_series_of_tpdus_passes_the_limits(
+            (max_len, max_fragments) in (0_u8..=32, 0_u8..=5),
+            tpdus in vec((weighted(0.3), 0_u8..=127, vec(any::<u8>(), 0..=12)), 0..=60),
+        ) {
+            let limits = tsdu_limits(max_len.into(), max_fragments.into());
+            let mut r = Reassembler::new();
+            let mut parts: Vec<&[u8]> = vec![];
+            let mut discarding = false;
+            for &(eot, sequence, ref payload) in &tpdus {
+                if !discarding {
+                    parts.push(payload);
+                }
+                let tsdu = parts.concat();
+                let expected = if discarding {
+                    Ok(None)
+                } else if parts.len() > usize::from(max_fragments) {
+                    Err(cotp_error(DecodeErrorKind::FragmentLimit, 0))
+                } else if tsdu.len() > usize::from(max_len) {
+                    Err(cotp_error(DecodeErrorKind::SizeLimit, 0))
+                } else {
+                    Ok(eot.then_some(&tsdu[..]))
+                };
+
+                let result = r.push(&Data { eot, sequence, payload }, &limits);
+                if let Ok(Some(tsdu)) = result {
+                    prop_assert!(tsdu.len() <= usize::from(max_len));
+                }
+                prop_assert_eq!(result, expected);
+                if eot || expected.is_err() {
+                    parts.clear();
+                    discarding = !eot;
+                }
+                prop_assert_eq!(r.is_idle(), parts.is_empty() && !discarding);
+                prop_assert!(r.buffer.capacity() <= usize::from(max_len));
+            }
         }
     }
 }
