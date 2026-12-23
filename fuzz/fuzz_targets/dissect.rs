@@ -6,7 +6,7 @@
 //! octet is the size of a chunk, where 0 counts as 1. The third octet selects one gap: the lower
 //! four bits are the count of missing octets, and the upper four bits are the index of the chunk
 //! after the gap. The other octets are the chunks. The first chunk is from the caller, and the side
-//! changes after each chunk.
+//! changes after each chunk. If a side lost its framing, its next chunk starts with a `resync`.
 
 #![no_main]
 
@@ -34,6 +34,9 @@ fuzz_target!(|data: &[u8]| {
         }
         let (mut chunk, after) = rest.split_at_checked(chunk_len).unwrap_or((rest, &[]));
         rest = after;
+        if dissector.framing_lost(side) {
+            dissector.resync(side);
+        }
         if number == usize::from(gap >> 4) {
             dissector.gap(side, u64::from(gap & 0x0F));
         }

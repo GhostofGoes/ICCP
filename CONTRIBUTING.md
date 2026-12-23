@@ -122,7 +122,7 @@ The `rust-version` field in `Cargo.toml` is the oldest Rust version that the pro
 
 ## Fuzzing
 
-The folder [`fuzz/`](fuzz/) has the [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) targets: one for the BER reader, one for each protocol layer, and one for the dissector. A target gives generated input to a decoder. A panic, an overflow, an endless loop, or too much memory is a failure. The targets of the layers also check that a decoded PDU encodes, and that the result decodes to the same value. cargo-fuzz works on Linux and macOS, and it needs a C++ compiler.
+The folder [`fuzz/`](fuzz/) has the [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) targets: one for the BER reader, one for each protocol layer, one for the dissector, and one for the capture reader of the `decode` command. A target gives generated input to a decoder. A panic, an overflow, an endless loop, or too much memory is a failure. The targets of the layers also check that a decoded PDU encodes, and that the result decodes to the same value. cargo-fuzz works on Linux and macOS, and it needs a C++ compiler.
 
 Run one target from the root of the repository:
 
@@ -136,6 +136,7 @@ If cargo-fuzz is missing, the command prints how to install it. rustup installs 
 - libFuzzer starts from the files in `fuzz/seeds/`, and it writes new inputs to `fuzz/corpus/`. Git ignores the corpus.
 - libFuzzer writes the input of a crash to `fuzz/artifacts/`. Fix the decoder, and add a unit test that holds the input. Do not commit the file.
 - `make format` and the Git hook do not format these files. Run `cargo fmt` in `fuzz/`.
+- Clippy does not examine these files. `make fuzz` shows the compiler warnings, and CI denies them.
 
 The [Fuzz workflow](.github/workflows/fuzz.yml) runs each target for a short time on each change, and for longer each week. After a crash, the run has the input as an artifact.
 

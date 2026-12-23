@@ -1,5 +1,6 @@
-# The fuzz targets, one for each decoder and one for the dissector. Run them with
-# `make fuzz`. The section "Fuzzing" of CONTRIBUTING.md describes them.
+# The fuzz targets: one for each decoder, one for the dissector, and one for the
+# capture reader. Run them with `make fuzz`. The section "Fuzzing" of
+# CONTRIBUTING.md describes them.
 [package]
 name = "tase2-fuzz"
 version = "0.0.0"
@@ -59,9 +60,16 @@ name = "dissect"
 path = "fuzz_targets/dissect.rs"
 test = false
 
+[[bin]]
+bench = false
+doc = false
+name = "capture"
+path = "fuzz_targets/capture.rs"
+test = false
+
 [dependencies]
 libfuzzer-sys = "0.4.13"
-tase2 = { path = "../crates/tase2" }
+tase2 = { path = "../crates/tase2", features = ["cli"] }
 
 # A separate workspace, so that no command in the root needs the nightly
 # toolchain.

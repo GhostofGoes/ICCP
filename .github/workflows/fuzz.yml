@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ber, tpkt, cotp, session, presentation, acse, dissect]
+        target: [ber, tpkt, cotp, session, presentation, acse, dissect, capture]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -55,6 +55,8 @@ jobs:
         working-directory: fuzz
       - name: Run the fuzz target
         env:
+          # Cargo fails the build if it gives a warning.
+          CARGO_BUILD_WARNINGS: deny
           FUZZ_TARGET: ${{ matrix.target }}
           FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '900' || '60' }}
         run: make fuzz TARGET="$FUZZ_TARGET" SECONDS="$FUZZ_SECONDS"
