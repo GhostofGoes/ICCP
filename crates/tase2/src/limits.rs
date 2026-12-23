@@ -26,6 +26,12 @@ pub struct Limits {
     pub max_tsdu_fragments: u16,
     /// The maximum number of presentation contexts in one connection.
     pub max_presentation_contexts: u8,
+    /// The maximum nesting depth of MMS data. A value that is not inside another one has the depth
+    /// 1.
+    pub max_mms_data_depth: u8,
+    /// The maximum length of the content of one MMS data value, in octets. The limit does not apply
+    /// to a structure or an array, only to each value inside it.
+    pub max_mms_value_len: u32,
 }
 
 impl Default for Limits {
@@ -45,6 +51,8 @@ impl Limits {
             max_tsdu_len: 16_777_216,
             max_tsdu_fragments: 256,
             max_presentation_contexts: 64,
+            max_mms_data_depth: 16,
+            max_mms_value_len: 1_048_576,
         }
     }
 
@@ -101,6 +109,20 @@ impl Limits {
         self.max_presentation_contexts = value;
         self
     }
+
+    /// Sets [`max_mms_data_depth`](Self::max_mms_data_depth).
+    #[must_use]
+    pub const fn with_max_mms_data_depth(mut self, value: u8) -> Self {
+        self.max_mms_data_depth = value;
+        self
+    }
+
+    /// Sets [`max_mms_value_len`](Self::max_mms_value_len).
+    #[must_use]
+    pub const fn with_max_mms_value_len(mut self, value: u32) -> Self {
+        self.max_mms_value_len = value;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -122,6 +144,7 @@ mod tests {
             ),
             (16_777_216, 256, 64)
         );
+        assert_eq!((l.max_mms_data_depth, l.max_mms_value_len), (16, 1_048_576));
         assert_eq!(
             Limits::default().with_pdu_size(8_000).max_ber_elements,
             4_000
@@ -178,6 +201,20 @@ mod tests {
             d.with_max_presentation_contexts(1),
             Limits {
                 max_presentation_contexts: 1,
+                ..d
+            }
+        );
+        assert_eq!(
+            d.with_max_mms_data_depth(1),
+            Limits {
+                max_mms_data_depth: 1,
+                ..d
+            }
+        );
+        assert_eq!(
+            d.with_max_mms_value_len(1),
+            Limits {
+                max_mms_value_len: 1,
                 ..d
             }
         );

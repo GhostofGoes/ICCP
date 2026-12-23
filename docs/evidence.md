@@ -26,8 +26,9 @@ This register holds the wire facts that the project implements, with a status an
 
 Each variant of [`Deviation`](../crates/tase2/src/dialect.rs) has a row in the tables. The strict mode rejects a deviation. The tolerant mode accepts it and reports it.
 
-- The reference capture has no deviation. The test `the_reference_capture_also_decodes_in_strict_mode` shows that.
-- The sources show peers with one deviation, `CotpTpduSizeNotClass0`. libiec61850 uses a TPDU size of 8,192 octets by default, and one product offers that size.
+- The reference capture has no deviation in the layers below MMS. The test `the_reference_capture_also_decodes_in_strict_mode` shows that.
+- The sources show peers with two deviations. For `CotpTpduSizeNotClass0`, libiec61850 uses a TPDU size of 8,192 octets by default, and one product offers that size. For `MmsIdentifierTooLong`, a low-trust source records longer identifiers from the server of libiec61850.
+- `MmsIdentifierCharacter` is about the name `TASE.2_Version`, which has a dot. A clause heading of part 503 of IEC 60870-6 (2002) has this name, the `icsnpp-iccp` parser expects it, and cB-Sigma reads it after `TASE2_Version`. No capture shows a peer that sends it.
 - `SessionUserDataOver512` is a derived case, and it is about parameter 193 only. An association request with a certificate can be that long, but no source shows a peer that sends it in this parameter.
 - `PresentationContextAssumed` is not about a peer. It reports that the dissector has no negotiated identifiers for the presentation contexts.
 - No source shows a peer with one of the other deviations. The tolerant mode accepts them as a precaution.
@@ -133,6 +134,15 @@ The `decode` command names an MMS PDU from its first octet. It does not decode t
 | The first octets of a confirmed request and response are `A0` and `A1`, and that of an unconfirmed PDU is `A3`. For an initiate request and response, they are `A8` and `A9` | `Confirmed` | The reference capture. The module of Wireshark: [note 02][n02], section 2.1. Captures in [note 16][n16] show `A0`, `A3`, and `A8` | `cli::decode`, test `the_reference_capture_decodes_in_tolerant_mode` |
 | The requests and the responses for cancel (`85`, `86`) and conclude (`8B`, `8C`) are primitive | `Unverified` | The MMS module of Wireshark: [note 02][n02], section 2.1 | `cli::decode`, test `a_primitive_mms_pdu_prints_its_name` |
 | The first octets of the other PDUs are `A2`, `A4`, `A7`, `AA`, and `AD` | `Unverified` | The MMS module of Wireshark: [note 02][n02], section 2.1 | `cli::decode`, test `the_first_octet_gives_the_name_of_an_mms_pdu` |
+
+## MMS identifiers
+
+An identifier is the name of a domain, or of an object in its scope.
+
+| Fact | Status | Sources | Code |
+|---|---|---|---|
+| A peer can send an identifier with more than 32 octets, which the rule for an identifier does not permit | `Unverified` | An archived stack, which is a low-trust source (decision Y11), records it in a test against the server of libiec61850: [note 15][n15], entry 3. Two other stacks accept up to 64 and up to 255 characters: [note 01][n01], section 5.1. The limit of 32 is in [note 01][n01], section 5.1, in [note 12][n12], "AL-Q12", and in [note 19][n19], "Limits" | `mms::name`, `MmsIdentifierTooLong` |
+| An identifier has only letters, digits, `$`, and `_`, and it does not start with a digit | `Conflicting` | [Note 01][n01], section 5.1, and [note 19][n19], "Limits", have this rule. libtase2 does not permit `$`: [note 01][n01], section 5.1. The `icsnpp-iccp` parser expects the name `TASE.2_Version`, which has a dot: [note 19][n19], "Special variables". The record of that parser calls the name an exception: [note 12][n12], "AL-Q12". A clause heading of part 503 of IEC 60870-6 (2002) also has the dotted name. Deployed peers send `TASE2_Version`, and cB-Sigma reads that name first and then the dotted one: [note 01][n01], section 1.4 | `mms::name`, `MmsIdentifierCharacter` |
 
 [n01]: research/01-tase2-application-layer.md
 [n02]: research/02-osi-mms-stack-and-security.md

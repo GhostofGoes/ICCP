@@ -7,7 +7,8 @@ use core::{fmt, iter};
 use super::{Reader, Tlv};
 use crate::error::{DecodeError, DecodeErrorKind, Layer};
 
-/// The most octets in the content of an integer that fits in an `i64`.
+/// The most octets in the content of an integer that fits in an `i64`. A `u64` can need one more,
+/// which is zero.
 const MAX_INTEGER_OCTETS: usize = 8;
 
 /// Decodes the content of an integer.
@@ -27,6 +28,29 @@ pub fn decode_integer(content: &[u8]) -> Result<i64, DecodeErrorKind> {
     Ok(content
         .iter()
         .fold(sign, |value, &octet| value << 8 | i64::from(octet)))
+}
+
+/// Decodes the content of an integer that cannot be negative.
+///
+/// The content is a big-endian two's complement value of 1 to 9 octets. As for [`decode_integer`],
+/// an encoding that is not minimal is valid.
+///
+/// # Errors
+///
+/// [`DecodeErrorKind::InvalidValue`] if the content is empty or has more than 9 octets, or if the
+/// value is negative. Also if the content has 9 octets and the first one is not zero.
+pub fn decode_unsigned(content: &[u8]) -> Result<u64, DecodeErrorKind> {
+    let digits = match content {
+        [0x00, digits @ ..] => digits,
+        [0x01..=0x7F, ..] => content,
+        _ => return Err(DecodeErrorKind::InvalidValue),
+    };
+    if digits.len() > MAX_INTEGER_OCTETS {
+        return Err(DecodeErrorKind::InvalidValue);
+    }
+    Ok(digits
+        .iter()
+        .fold(0, |value, &octet| value << 8 | u64::from(octet)))
 }
 
 /// Decodes the content of a boolean. The octet `0x00` is `false`, and each other octet is `true`.
@@ -334,6 +358,36 @@ mod tests {
     }
 
     #[test]
+    fn decodes_an_unsigned_integer() {
+        assert_eq!(decode_unsigned(&[0x00]), Ok(0));
+        assert_eq!(decode_unsigned(&[0x7F]), Ok(127));
+        assert_eq!(decode_unsigned(&[0x00, 0xFF]), Ok(255));
+        assert_eq!(decode_unsigned(&[0x01, 0x00]), Ok(256));
+        // Not in the shortest form.
+        assert_eq!(decode_unsigned(&[0x00, 0x00, 0x80]), Ok(128));
+        let i64_max = i64::MAX.to_be_bytes();
+        assert_eq!(decode_unsigned(&i64_max), Ok(i64::MAX.unsigned_abs()));
+        assert_eq!(decode_unsigned(&[0; 9]), Ok(0));
+        let largest = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        assert_eq!(decode_unsigned(&largest), Ok(u64::MAX));
+
+        for content in [
+            &[][..],
+            // Negative.
+            &[0xFF],
+            &[0x80],
+            &[0x80, 0x00],
+            &[0xFF; 8],
+            // Nine octets that do not start with zero, and ten octets.
+            &[0x01, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[0xFF; 9],
+            &[0; 10],
+        ] {
+            assert_eq!(decode_unsigned(content), Err(INVALID), "{content:02X?}");
+        }
+    }
+
+    #[test]
     fn decodes_the_smallest_and_the_largest_integer() {
         assert_eq!(decode_integer(&i64::MIN.to_be_bytes()), Ok(i64::MIN));
         assert_eq!(decode_integer(&i64::MAX.to_be_bytes()), Ok(i64::MAX));
@@ -497,6 +551,11 @@ mod tests {
             constructed in any::<bool>(),
         ) {
             let _ = decode_integer(&bytes);
+            if let Ok(value) = decode_unsigned(&bytes) {
+                // A signed integer has the same value, unless it is too large for an `i64`.
+                let signed = decode_integer(&bytes).ok().map(i64::cast_unsigned);
+                prop_assert!(signed.is_none_or(|signed| signed == value));
+            }
             let _ = decode_bool(&bytes);
 
             if let Ok(oid) = Oid::from_content(&bytes) {

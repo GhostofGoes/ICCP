@@ -26,9 +26,10 @@
 //!
 //! # Evidence
 //!
-//! The codec has no modes. It has one tolerant rule: [`decode_integer`] accepts an integer that is
-//! not in its shortest form, which X.690 8.3.2 does not permit. The fact behind it is that a peer
-//! can send such an integer. Its status in the [evidence register][evidence] is Unverified.
+//! The codec has no modes. It has one tolerant rule: [`decode_integer`] and [`decode_unsigned`]
+//! accept an integer that is not in its shortest form, which X.690 8.3.2 does not permit. The fact
+//! behind it is that a peer can send such an integer. Its status in the
+//! [evidence register][evidence] is Unverified.
 //!
 //! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
@@ -42,5 +43,5 @@ mod writer;
 pub use length::Length;
 pub use reader::{Budget, Reader, Tlv};
 pub use tag::{Class, Tag};
-pub use value::{BitString, Oid, decode_bool, decode_integer, string_parts};
+pub use value::{BitString, Oid, decode_bool, decode_integer, decode_unsigned, string_parts};
 pub use writer::{Mark, Writer};

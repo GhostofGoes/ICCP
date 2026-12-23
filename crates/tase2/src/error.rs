@@ -24,6 +24,8 @@ pub enum Layer {
     Presentation,
     /// ACSE, the association control.
     Acse,
+    /// MMS, the application layer.
+    Mms,
 }
 
 impl fmt::Display for Layer {
@@ -35,6 +37,7 @@ impl fmt::Display for Layer {
             Self::Session => "session",
             Self::Presentation => "presentation",
             Self::Acse => "ACSE",
+            Self::Mms => "MMS",
         })
     }
 }
@@ -59,7 +62,9 @@ pub enum DecodeErrorKind {
     /// The type of the PDU is not known.
     #[error("unknown PDU type")]
     UnknownPdu,
-    /// The nesting is deeper than [`Limits::max_ber_depth`](crate::limits::Limits::max_ber_depth).
+    /// The nesting is deeper than [`Limits::max_ber_depth`](crate::limits::Limits::max_ber_depth),
+    /// or the nesting of MMS data is deeper than
+    /// [`Limits::max_mms_data_depth`](crate::limits::Limits::max_mms_data_depth).
     #[error("nesting depth is over the limit")]
     DepthExceeded,
     /// A PDU has more elements than
@@ -141,6 +146,7 @@ mod tests {
             (Layer::Session, "session"),
             (Layer::Presentation, "presentation"),
             (Layer::Acse, "ACSE"),
+            (Layer::Mms, "MMS"),
         ];
         for (layer, name) in cases {
             assert_eq!(layer.to_string(), name);

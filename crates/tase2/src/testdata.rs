@@ -13,12 +13,13 @@
 /// Turns a hex string into a byte array at compile time.
 macro_rules! hex {
     ($digits:literal) => {{
-        const BYTES: [u8; $digits.len() / 2] = decode_hex($digits);
+        const BYTES: [u8; $digits.len() / 2] = $crate::testdata::decode_hex($digits);
         BYTES
     }};
 }
+pub(crate) use hex;
 
-const fn decode_hex<const N: usize>(digits: &str) -> [u8; N] {
+pub(crate) const fn decode_hex<const N: usize>(digits: &str) -> [u8; N] {
     let digits = digits.as_bytes();
     assert!(digits.len() == N * 2, "the number of hex digits is odd");
     let mut bytes = [0; N];

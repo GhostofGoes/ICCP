@@ -2,7 +2,7 @@
 
 //! A writer that fills a buffer from its end (X.690, clause 8.1).
 
-use super::{Class, Tag};
+use super::{BitString, Class, Tag};
 use crate::error::EncodeError;
 
 /// Writes elements from the end of a buffer toward its start.
@@ -136,6 +136,61 @@ impl<'b> Writer<'b> {
         self.octets(tag, content)
     }
 
+    /// Writes an integer element that cannot be negative, in its shortest form, which has 1 to 9
+    /// content octets.
+    ///
+    /// # Errors
+    ///
+    /// - [`EncodeError::InvalidValue`] for the universal tag 0, as for [`wrap`](Self::wrap).
+    /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
+    pub fn unsigned(&mut self, tag: Tag, value: u64) -> Result<(), EncodeError> {
+        if let Ok(value) = i64::try_from(value) {
+            return self.integer(tag, value);
+        }
+        self.element(tag, |w| {
+            w.prepend(&value.to_be_bytes())?;
+            // The top bit of the value is set. Without this octet, the value is negative.
+            w.prepend(&[0x00])
+        })
+    }
+
+    /// Writes a boolean element. The content is `FF` for `true`, and `00` for `false`.
+    ///
+    /// # Errors
+    ///
+    /// - [`EncodeError::InvalidValue`] for the universal tag 0, as for [`wrap`](Self::wrap).
+    /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
+    pub fn boolean(&mut self, tag: Tag, value: bool) -> Result<(), EncodeError> {
+        self.octets(tag, &[if value { 0xFF } else { 0x00 }])
+    }
+
+    /// Writes a null element, which has no content.
+    ///
+    /// # Errors
+    ///
+    /// - [`EncodeError::InvalidValue`] for the universal tag 0, as for [`wrap`](Self::wrap).
+    /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
+    pub fn null(&mut self, tag: Tag) -> Result<(), EncodeError> {
+        self.octets(tag, &[])
+    }
+
+    /// Writes a bit string element in the primitive form.
+    ///
+    /// The function does not examine the count of unused bits, and [`BitString::from_content`] can
+    /// reject it.
+    ///
+    /// # Errors
+    ///
+    /// - [`EncodeError::InvalidValue`] for the universal tag 0, as for [`wrap`](Self::wrap).
+    /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
+    /// - [`EncodeError::ValueTooLarge`] if the content has more than `u32::MAX` octets.
+    pub fn bit_string(&mut self, tag: Tag, value: &BitString<'_>) -> Result<(), EncodeError> {
+        self.element(tag, |w| {
+            w.prepend(value.bytes)?;
+            w.prepend(&[value.unused_bits])
+        })
+    }
+
     /// Writes an element with this content.
     ///
     /// # Errors
@@ -260,13 +315,19 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::ber::{Budget, Oid, Reader, decode_integer};
+    use crate::ber::{Budget, Oid, Reader, decode_integer, decode_unsigned};
     use crate::error::{DecodeError, DecodeErrorKind, Layer};
     use crate::limits::Limits;
 
     const INTEGER: Tag = Tag::universal(2);
     const OBJECT_IDENTIFIER: Tag = Tag::universal(6);
     const SEQUENCE: Tag = Tag::universal(16).constructed();
+
+    /// Eleven bits.
+    const BITS: BitString<'_> = BitString {
+        unused_bits: 5,
+        bytes: &[0xFB, 0x00],
+    };
 
     /// Returns the octets that a call writes to an empty writer.
     fn written(
@@ -364,12 +425,16 @@ mod tests {
     #[test]
     fn the_universal_tag_0_is_not_permitted() {
         type Call = fn(&mut Writer<'_>, Tag) -> Result<(), EncodeError>;
-        let calls: [Call; 5] = [
+        let calls: [Call; 9] = [
             |w, tag| w.octets(tag, &[]),
             |w, tag| w.octets(tag, &[1, 2]),
             |w, tag| w.integer(tag, 5),
             |w, tag| w.oid(tag, &[1, 0]),
             |w, tag| w.wrap(tag, Mark(1)),
+            |w, tag| w.boolean(tag, true),
+            |w, tag| w.null(tag),
+            |w, tag| w.unsigned(tag, 5),
+            |w, tag| w.bit_string(tag, &BITS),
         ];
         let tag = Tag::universal(0);
         for (index, call) in calls.into_iter().enumerate() {
@@ -444,6 +509,58 @@ mod tests {
     }
 
     #[test]
+    fn writes_a_boolean_a_null_an_unsigned_and_a_bit_string() {
+        type Call = fn(&mut Writer<'_>) -> Result<(), EncodeError>;
+        let cases: [(Call, &[u8]); 12] = [
+            (|w| w.boolean(Tag::context(0), true), &[0x80, 0x01, 0xFF]),
+            (|w| w.boolean(Tag::context(0), false), &[0x80, 0x01, 0x00]),
+            (|w| w.null(Tag::context(2)), &[0x82, 0x00]),
+            (|w| w.unsigned(Tag::context(6), 0), &[0x86, 0x01, 0x00]),
+            (|w| w.unsigned(Tag::context(6), 127), &[0x86, 0x01, 0x7F]),
+            (
+                |w| w.unsigned(Tag::context(6), 255),
+                &[0x86, 0x02, 0x00, 0xFF],
+            ),
+            (
+                |w| w.unsigned(Tag::context(6), 256),
+                &[0x86, 0x02, 0x01, 0x00],
+            ),
+            (
+                |w| w.unsigned(Tag::context(6), i64::MAX.unsigned_abs()),
+                &[0x86, 0x08, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+            ),
+            (
+                |w| w.unsigned(Tag::context(6), 1 << 63),
+                &[0x86, 0x09, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0],
+            ),
+            (
+                |w| w.unsigned(Tag::context(6), u64::MAX),
+                &[
+                    0x86, 0x09, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                ],
+            ),
+            (
+                |w| w.bit_string(Tag::context(1), &BITS),
+                &[0x81, 0x03, 0x05, 0xFB, 0x00],
+            ),
+            // The writer does not examine the count of unused bits.
+            (
+                |w| {
+                    let bits = BitString {
+                        unused_bits: 9,
+                        bytes: &[],
+                    };
+                    w.bit_string(Tag::context(1), &bits)
+                },
+                &[0x81, 0x01, 0x09],
+            ),
+        ];
+        for (index, (call, octets)) in cases.into_iter().enumerate() {
+            assert_eq!(written(call).unwrap(), octets, "{index}");
+        }
+    }
+
+    #[test]
     fn writes_the_first_two_arcs_as_one_value() {
         let cases: [(&[u64], &[u8]); 6] = [
             (&[0, 0], &[0x06, 0x01, 0x00]),
@@ -494,7 +611,7 @@ mod tests {
         const LONG_TAG: Tag = Tag::context(128);
         // Each row has the count of octets that the call writes. With one octet less, there is
         // space for the length, but not for the tag.
-        let calls: [(usize, Call); 9] = [
+        let calls: [(usize, Call); 17] = [
             (2, |w| w.wrap(SEQUENCE, Mark(0))),
             (4, |w| w.wrap(LONG_TAG, Mark(2))),
             (4, |w| w.integer(INTEGER, 128)),
@@ -504,6 +621,14 @@ mod tests {
             (5, |w| w.oid(OBJECT_IDENTIFIER, &[2, 999, 3])),
             (7, |w| w.oid(LONG_TAG, &[2, 999, 3])),
             (2, |w| w.prepend(&[1, 2])),
+            (3, |w| w.boolean(Tag::context(0), true)),
+            (5, |w| w.boolean(LONG_TAG, true)),
+            (2, |w| w.null(Tag::context(0))),
+            (4, |w| w.null(LONG_TAG)),
+            (4, |w| w.unsigned(Tag::context(0), 255)),
+            (13, |w| w.unsigned(LONG_TAG, u64::MAX)),
+            (5, |w| w.bit_string(Tag::context(0), &BITS)),
+            (7, |w| w.bit_string(LONG_TAG, &BITS)),
         ];
         let before = [0xAA, 0xBB];
         for (index, (size, call)) in calls.into_iter().enumerate() {
@@ -703,6 +828,10 @@ mod tests {
         Integer(Tag, i64),
         Octets(Tag, Vec<u8>),
         Oid(Tag, Vec<u64>),
+        Boolean(Tag, bool),
+        Null(Tag),
+        Unsigned(Tag, u64),
+        BitString(Tag, u8, Vec<u8>),
     }
 
     fn arb_call() -> impl Strategy<Value = Call> {
@@ -716,6 +845,11 @@ mod tests {
             (arb_tag(), arb_i64()).prop_map(|(tag, value)| Call::Integer(tag, value)),
             (arb_tag(), octets()).prop_map(|(tag, value)| Call::Octets(tag, value)),
             (arb_tag(), arcs).prop_map(|(tag, arcs)| Call::Oid(tag, arcs)),
+            (arb_tag(), any::<bool>()).prop_map(|(tag, value)| Call::Boolean(tag, value)),
+            arb_tag().prop_map(Call::Null),
+            (arb_tag(), arb_arc()).prop_map(|(tag, value)| Call::Unsigned(tag, value)),
+            (arb_tag(), any::<u8>(), octets())
+                .prop_map(|(tag, unused_bits, bytes)| Call::BitString(tag, unused_bits, bytes)),
         ]
     }
 
@@ -747,6 +881,16 @@ mod tests {
         }
 
         #[test]
+        fn an_unsigned_integer_decodes_to_the_same_value_and_has_no_shorter_form(
+            value in arb_arc(),
+        ) {
+            let bytes = written(|w| w.unsigned(INTEGER, value)).unwrap();
+            let content = content_of(&bytes);
+            prop_assert_eq!(decode_unsigned(content), Ok(value));
+            prop_assert_ne!(decode_unsigned(&content[1..]), Ok(value));
+        }
+
+        #[test]
         fn an_object_identifier_decodes_to_the_same_arcs(arcs in arb_arcs()) {
             let bytes = written(|w| w.oid(OBJECT_IDENTIFIER, &arcs)).unwrap();
             let oid = Oid::from_content(content_of(&bytes)).unwrap();
@@ -768,6 +912,12 @@ mod tests {
                     Call::Integer(tag, value) => w.integer(*tag, *value),
                     Call::Octets(tag, value) => w.octets(*tag, value),
                     Call::Oid(tag, arcs) => w.oid(*tag, arcs),
+                    Call::Boolean(tag, value) => w.boolean(*tag, *value),
+                    Call::Null(tag) => w.null(*tag),
+                    Call::Unsigned(tag, value) => w.unsigned(*tag, *value),
+                    Call::BitString(tag, unused_bits, bytes) => {
+                        w.bit_string(*tag, &BitString { unused_bits: *unused_bits, bytes })
+                    }
                 };
                 prop_assert!(w.len() <= size);
                 prop_assert_eq!(w.as_bytes().len(), w.len());

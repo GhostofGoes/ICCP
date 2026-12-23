@@ -88,6 +88,17 @@ pub enum Deviation {
         /// The identifier of the context.
         id: i64,
     },
+    /// An MMS identifier has more than 32 octets.
+    MmsIdentifierTooLong {
+        /// The number of octets.
+        len: u32,
+    },
+    /// An MMS identifier has an octet that is not a letter, a digit, `$`, or `_`, or it starts with
+    /// a digit.
+    MmsIdentifierCharacter {
+        /// The first octet that is not permitted at its position.
+        octet: u8,
+    },
 }
 
 impl fmt::Display for Deviation {
@@ -149,6 +160,15 @@ impl fmt::Display for Deviation {
                     f,
                     "presentation context {id} has no negotiated meaning, \
                      so the usual one is assumed"
+                )
+            }
+            Self::MmsIdentifierTooLong { len } => {
+                write!(f, "MMS identifier has {len} octets, but the maximum is 32")
+            }
+            Self::MmsIdentifierCharacter { octet } => {
+                write!(
+                    f,
+                    "octet {octet:#04X} is not permitted at its position in an MMS identifier"
                 )
             }
         }
@@ -333,6 +353,14 @@ mod tests {
             (
                 Deviation::PresentationContextAssumed { id: 3 },
                 "presentation context 3 has no negotiated meaning, so the usual one is assumed",
+            ),
+            (
+                Deviation::MmsIdentifierTooLong { len: 33 },
+                "MMS identifier has 33 octets, but the maximum is 32",
+            ),
+            (
+                Deviation::MmsIdentifierCharacter { octet: 0x2E },
+                "octet 0x2E is not permitted at its position in an MMS identifier",
             ),
         ];
         for (deviation, text) in cases {

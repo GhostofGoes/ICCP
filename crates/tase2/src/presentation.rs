@@ -1218,13 +1218,7 @@ pub(crate) fn encode_bit_string(
     tag: Tag,
     value: Option<BitString<'_>>,
 ) -> Result<(), EncodeError> {
-    let Some(bits) = value else {
-        return Ok(());
-    };
-    let start = w.mark();
-    w.prepend(bits.bytes)?;
-    w.prepend(&[bits.unused_bits])?;
-    w.wrap(tag, start)
+    value.map_or(Ok(()), |bits| w.bit_string(tag, &bits))
 }
 
 #[cfg(test)]

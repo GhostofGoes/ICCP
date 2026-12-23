@@ -5,8 +5,9 @@
 //! The protocol modules take octets and return values. They read no clock, open no socket, and
 //! start no task. The crate is `no_std` and needs `alloc`.
 //!
-//! The crate decodes and encodes the five layers below MMS. It does not decode an MMS PDU yet, and
-//! it has no association and no network I/O.
+//! The crate decodes and encodes the five layers below MMS. The module [`mms`] has the names and
+//! the data values of MMS, but the crate does not decode an MMS PDU yet. It has no association and
+//! no network I/O.
 //!
 //! # Layers
 //!
@@ -18,8 +19,8 @@
 //! | [`presentation`] | The presentation layer | ITU-T X.226 |
 //! | [`acse`] | ACSE, the association control | ITU-T X.227 |
 //!
-//! The module [`ber`] has the codec (ITU-T X.690) that the presentation layer and ACSE use. The
-//! module [`dissect`] joins the layers for one TCP connection, up to the MMS PDUs. Its
+//! The module [`ber`] has the codec (ITU-T X.690) that the presentation layer, ACSE, and MMS use.
+//! The module [`dissect`] joins the layers for one TCP connection, up to the MMS PDUs. Its
 //! [main rule](dissect#the-main-rule) gives the conditions for a correct result.
 //!
 //! # Modes and limits
@@ -125,6 +126,7 @@ pub mod dialect;
 pub mod dissect;
 pub mod error;
 pub mod limits;
+pub mod mms;
 pub mod presentation;
 pub mod session;
 #[cfg(test)]
