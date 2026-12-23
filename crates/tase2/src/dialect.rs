@@ -236,62 +236,106 @@ impl fmt::Debug for DecodeCtx<'_> {
 mod tests {
     use super::*;
 
+    /// Keeps all that a decoder reports.
+    #[derive(Default)]
+    struct Reports(Vec<(Deviation, Layer, usize)>);
+
+    impl DeviationSink for Reports {
+        fn report(&mut self, deviation: Deviation, layer: Layer, offset: usize) {
+            self.0.push((deviation, layer, offset));
+        }
+    }
+
     #[test]
     fn tolerate_reports_or_rejects() {
         let limits = Limits::default();
-        let mut seen = Vec::new();
+        let deviation = Deviation::TpktReservedNonZero;
+        let mut seen = Reports::default();
         let mut ctx = DecodeCtx::new(Mode::Tolerant, &limits, &mut seen);
-        assert!(
-            ctx.tolerate(Deviation::TpktReservedNonZero, Layer::Tpkt, 1)
-                .is_ok()
-        );
-        assert_eq!(seen, vec![Deviation::TpktReservedNonZero]);
-        let mut none = Discard;
-        let mut ctx = DecodeCtx::new(Mode::Strict, &limits, &mut none);
-        let err = ctx
-            .tolerate(Deviation::TpktReservedNonZero, Layer::Tpkt, 1)
-            .unwrap_err();
-        assert_eq!(
-            err.kind,
-            DecodeErrorKind::Rejected(Deviation::TpktReservedNonZero)
-        );
-        assert_eq!((err.layer, err.offset), (Layer::Tpkt, 1));
+        assert_eq!(ctx.tolerate(deviation, Layer::Tpkt, 1), Ok(()));
+        assert_eq!(seen.0, [(deviation, Layer::Tpkt, 1)]);
+
+        let mut seen = Reports::default();
+        let mut ctx = DecodeCtx::new(Mode::Strict, &limits, &mut seen);
+        let error = DecodeError {
+            kind: DecodeErrorKind::Rejected(deviation),
+            layer: Layer::Tpkt,
+            offset: 1,
+        };
+        assert_eq!(ctx.tolerate(deviation, Layer::Tpkt, 1), Err(error));
+        assert_eq!(seen.0, []);
     }
 
     #[test]
-    fn a_cotp_parameter_deviation_names_the_code() {
-        assert_eq!(
-            Deviation::CotpDuplicateParameter { code: 0xC0 }.to_string(),
-            "COTP parameter 0xC0 occurs more than one time"
-        );
-        assert_eq!(
-            Deviation::CotpUnknownParameter { code: 0x0A }.to_string(),
-            "unknown parameter 0x0A in the COTP connection confirm"
-        );
-        assert_eq!(
-            Deviation::CotpParameterNotClass0 { code: 0x87 }.to_string(),
-            "COTP connection confirm has the parameter 0x87, which class 0 does not use"
-        );
+    fn a_vec_keeps_the_deviations() {
+        let mut seen = Vec::new();
+        seen.report(Deviation::TpktReservedNonZero, Layer::Tpkt, 1);
+        assert_eq!(seen, [Deviation::TpktReservedNonZero]);
     }
 
     #[test]
-    fn an_assumed_context_has_no_negotiated_meaning() {
-        assert_eq!(
-            Deviation::PresentationContextAssumed { id: 3 }.to_string(),
-            "presentation context 3 has no negotiated meaning, so the usual one is assumed"
-        );
-    }
-
-    #[test]
-    fn a_field_deviation_names_the_layer() {
+    fn each_deviation_has_its_text() {
         let layer = Layer::Presentation;
-        assert_eq!(
-            Deviation::FieldOrder { layer }.to_string(),
-            "fields of the presentation PDU are not in the order of its definition"
-        );
-        assert_eq!(
-            Deviation::UnknownField { layer, tag: 31 }.to_string(),
-            "unknown field with tag 31 in the presentation PDU"
-        );
+        let cases = [
+            (
+                Deviation::TpktReservedNonZero,
+                "reserved octet of the TPKT is not zero",
+            ),
+            (
+                Deviation::CotpTpduSizeNotClass0 { exponent: 12 },
+                "TPDU size of 2^12 octets is not permitted in COTP class 0",
+            ),
+            (
+                Deviation::CotpUserDataInConnect,
+                "COTP connection PDU has user data",
+            ),
+            (
+                Deviation::CotpDataSequenceNonZero,
+                "sequence number of the COTP data PDU is not zero",
+            ),
+            (
+                Deviation::CotpDuplicateParameter { code: 0xC0 },
+                "COTP parameter 0xC0 occurs more than one time",
+            ),
+            (
+                Deviation::CotpUnknownParameter { code: 0x0A },
+                "unknown parameter 0x0A in the COTP connection confirm",
+            ),
+            (
+                Deviation::CotpParameterNotClass0 { code: 0x87 },
+                "COTP connection confirm has the parameter 0x87, which class 0 does not use",
+            ),
+            (
+                Deviation::SessionLengthNotShortest,
+                "session length is not in its shortest form",
+            ),
+            (
+                Deviation::SessionParameterNotPermitted { code: 7 },
+                "session parameter 7 is not permitted at this position",
+            ),
+            (
+                Deviation::SessionParameterOrder,
+                "session parameters are not in ascending order",
+            ),
+            (
+                Deviation::SessionUserDataOver512,
+                "session user data is longer than 512 octets",
+            ),
+            (
+                Deviation::UnknownField { layer, tag: 31 },
+                "unknown field with tag 31 in the presentation PDU",
+            ),
+            (
+                Deviation::FieldOrder { layer },
+                "fields of the presentation PDU are not in the order of its definition",
+            ),
+            (
+                Deviation::PresentationContextAssumed { id: 3 },
+                "presentation context 3 has no negotiated meaning, so the usual one is assumed",
+            ),
+        ];
+        for (deviation, text) in cases {
+            assert_eq!(deviation.to_string(), text);
+        }
     }
 }

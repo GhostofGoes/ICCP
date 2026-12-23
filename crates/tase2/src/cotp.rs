@@ -960,7 +960,7 @@ mod tests {
     fn each_parameter_error_comes_with_the_octet_that_causes_it() {
         let length = |offset| cotp_error(DecodeErrorKind::InvalidLength, offset);
         let value = |offset| cotp_error(DecodeErrorKind::InvalidValue, offset);
-        let cases: [(&[u8], _); 19] = [
+        let cases: [(&[u8], _); 21] = [
             // No length octet.
             (&[0xC1], length(7)),
             (&[0x99], length(7)),
@@ -985,6 +985,9 @@ mod tests {
             (&[0xC0, 0x01, 0x0E, 0xC0, 0x01, 0x0A], value(9)),
             (&[0xC0, 0x00, 0xC0, 0x01, 0x0A], length(8)),
             (&[0xF0, 0x01, 0x00, 0xF0, 0x01, 0x08], value(9)),
+            // The second one of two equal codes. The error comes before a report of the repeat.
+            (&[0xC1, 0x00, 0xC1, 0x05], length(10)),
+            (&[0xC1, 0x00, 0xC1], length(9)),
         ];
         for (parameters, error) in cases {
             for (code, decoder) in [

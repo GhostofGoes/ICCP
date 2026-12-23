@@ -542,18 +542,19 @@ mod tests {
 
     #[test]
     fn all_scans_share_one_allowance() {
-        // The allowance is 8. Each scan passes 3 elements, and `read` returns fewer than 4.
+        // The allowance is 20. Each scan passes 5 elements, and `read` returns fewer than 10.
         let limits = Limits {
-            max_ber_elements: 4,
+            max_ber_elements: 10,
             max_ber_depth: 2,
             ..Limits::default()
         };
         let budget = Budget::new(&limits);
-        let pdu = indefinite_group(3).repeat(3);
+        let pdu = indefinite_group(5).repeat(5);
         let mut r = Reader::new(&pdu, &budget);
-        r.read().unwrap();
-        r.read().unwrap();
-        assert_eq!(r.read(), Err(ber_error(DecodeErrorKind::ElementLimit, 20)));
+        for _ in 0..4 {
+            r.read().unwrap();
+        }
+        assert_eq!(r.read(), Err(ber_error(DecodeErrorKind::ElementLimit, 56)));
     }
 
     #[test]

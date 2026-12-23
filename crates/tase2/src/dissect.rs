@@ -3034,7 +3034,7 @@ mod tests {
     }
 
     #[test]
-    fn the_deviations_of_each_layer_go_to_the_sink() {
+    fn one_frame_can_give_the_deviations_of_three_layers() {
         // The reserved octet of the TPKT and the sequence number of the TPDU are not zero, and the
         // length of the SPDU is not in its shortest form.
         let mut frame = frame(&[0x02, 0xF0, 0x81, 0x1A, 0xFF, 0x00, 0x00]);
@@ -3049,6 +3049,119 @@ mod tests {
                 Deviation::SessionLengthNotShortest
             ]
         );
+    }
+
+    /// Returns a frame with an ACCEPT that has this CPA.
+    fn accept_with(cpa: &[u8]) -> Vec<u8> {
+        spdu(&Spdu::Accept(ConnectAccept {
+            user_data: cpa,
+            ..ConnectAccept::default()
+        }))
+    }
+
+    /// Returns a frame with a REFUSE that has this CPR.
+    fn refuse_with(cpr: &[u8]) -> Vec<u8> {
+        spdu(&Spdu::Refuse(Refuse {
+            reason: Some(REASON_WITH_CPR),
+            reason_data: cpr,
+            ..Refuse::default()
+        }))
+    }
+
+    /// Returns a frame with an ABORT that has this presentation abort.
+    fn abort_with(abort: &[u8]) -> Vec<u8> {
+        spdu(&Spdu::Abort(release(abort)))
+    }
+
+    #[test]
+    fn each_decoder_gets_the_mode_and_the_sink() {
+        let unknown = |layer| Deviation::UnknownField { layer, tag: 15 };
+        let (presentation, acse) = (Layer::Presentation, Layer::Acse);
+        let order = Deviation::FieldOrder {
+            layer: presentation,
+        };
+        let long = Deviation::SessionLengthNotShortest;
+        // In the CP, the called selector comes before the calling one. Each PDU after it has a
+        // field with the tag number 15, which its standard does not define.
+        let cp = [
+            0x31, 0x0D, 0xA0, 0x03, 0x80, 0x01, 0x01, 0xA2, 0x06, 0x82, 0x01, 0x01, 0x81, 0x01,
+            0x01,
+        ];
+        let cpa = [
+            0x31, 0x09, 0xA0, 0x03, 0x80, 0x01, 0x01, 0xA2, 0x02, 0x8F, 0x00,
+        ];
+        // Each row has a frame with one deviation, and the place of the deviation in the input of
+        // the decoder that finds it.
+        let cases = [
+            (tpkt_dt(&[0x1A, 0xFF, 0x00, 0x00]), long, Layer::Session, 1),
+            (connect_with(&cp), order, presentation, 12),
+            (accept_with(&cpa), unknown(presentation), presentation, 9),
+            (
+                refuse_with(&[0x30, 0x02, 0x8F, 0x00]),
+                unknown(presentation),
+                presentation,
+                2,
+            ),
+            (
+                abort_with(&[0xA0, 0x02, 0x8F, 0x00]),
+                unknown(presentation),
+                presentation,
+                2,
+            ),
+            (data(1, &[0x62, 0x02, 0x8F, 0x00]), unknown(acse), acse, 2),
+        ];
+        for (frame, deviation, layer, offset) in cases {
+            let rejected = error(DecodeErrorKind::Rejected(deviation), layer, offset);
+            for (mode, errors, reports) in [
+                (Mode::Strict, vec![rejected], vec![]),
+                (Mode::Tolerant, vec![], vec![(deviation, layer, offset)]),
+            ] {
+                let mut run = Run::connected(mode, Limits::default());
+                let mut sink = Reports::default();
+                let result = drain(&mut run.d, run.side, &frame, &mut sink, &mut run.seen);
+                assert_eq!((result, sink.0), (errors, reports));
+            }
+        }
+    }
+
+    #[test]
+    fn each_decoder_gets_the_limits_of_the_dissector() {
+        let one_context = Limits::default().with_max_presentation_contexts(1);
+        let elements = |count| Limits::default().with_max_ber_elements(count);
+        let results = CpaParams {
+            results: &[0, 0],
+            ..CpaParams::default()
+        };
+        let cpa = encoded(|w| presentation::wrap_cpa(w, &results));
+        let size = (DecodeErrorKind::SizeLimit, Layer::Presentation);
+        let count = (DecodeErrorKind::ElementLimit, Layer::Ber);
+        // The user data of the last row has five elements, and its AARQ has seven.
+        let cases = [
+            (one_context, connect(&[(1, ACSE), (3, MMS)]), size),
+            (one_context, accept_with(&cpa), size),
+            (elements(1), refuse_with(&[0x30, 0x02, 0x80, 0x00]), count),
+            (elements(1), abort_with(&[0xA0, 0x02, 0x80, 0x00]), count),
+            (elements(5), data(1, &aarq(None)), count),
+        ];
+        for (limits, frame, expected) in cases {
+            for mode in MODES {
+                let mut run = Run::connected(mode, limits);
+                run.push(&frame);
+                let errors: Vec<_> = run.errors.iter().map(|e| (e.kind, e.layer)).collect();
+                assert_eq!(errors, [expected]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_in_the_user_data_has_its_offset() {
+        // An item of the user data is a SEQUENCE.
+        let tag = error(DecodeErrorKind::InvalidTag, Layer::Presentation, 2);
+        for mode in MODES {
+            let mut run = Run::connected(mode, Limits::default());
+            run.push(&spdu(&Spdu::Data(&[0x61, 0x02, 0x05, 0x00])))
+                .gives(&["dt", "data"], &[tag]);
+        }
     }
 
     #[test]

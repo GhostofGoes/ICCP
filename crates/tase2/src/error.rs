@@ -128,4 +128,69 @@ mod tests {
              session parameter 7 is not permitted at this position"
         );
     }
+
+    #[test]
+    fn each_layer_has_its_name() {
+        let cases = [
+            (Layer::Ber, "BER"),
+            (Layer::Tpkt, "TPKT"),
+            (Layer::Cotp, "COTP"),
+            (Layer::Session, "session"),
+            (Layer::Presentation, "presentation"),
+            (Layer::Acse, "ACSE"),
+        ];
+        for (layer, name) in cases {
+            assert_eq!(layer.to_string(), name);
+            // The name obeys the width of a format string.
+            assert_eq!(format!("{layer:>14}"), format!("{name:>14}"));
+        }
+    }
+
+    #[test]
+    fn each_decode_error_has_its_text() {
+        let deviation = Deviation::TpktReservedNonZero;
+        let cases = [
+            (DecodeErrorKind::Truncated, "input is truncated"),
+            (DecodeErrorKind::InvalidTag, "invalid tag"),
+            (DecodeErrorKind::InvalidLength, "invalid length"),
+            (DecodeErrorKind::InvalidValue, "invalid value"),
+            (DecodeErrorKind::UnknownPdu, "unknown PDU type"),
+            (
+                DecodeErrorKind::DepthExceeded,
+                "nesting depth is over the limit",
+            ),
+            (
+                DecodeErrorKind::ElementLimit,
+                "number of elements is over the limit",
+            ),
+            (DecodeErrorKind::SizeLimit, "size is over the limit"),
+            (
+                DecodeErrorKind::FragmentLimit,
+                "number of fragments is over the limit",
+            ),
+            (
+                DecodeErrorKind::Rejected(deviation),
+                "strict mode rejected a deviation: reserved octet of the TPKT is not zero",
+            ),
+        ];
+        for (kind, text) in cases {
+            assert_eq!(kind.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn each_encode_error_has_its_text() {
+        let cases = [
+            (EncodeError::BufferFull, "output buffer is full"),
+            (
+                EncodeError::ValueTooLarge,
+                "value is too large for its field",
+            ),
+            (EncodeError::InvalidMark, "mark is not in the written data"),
+            (EncodeError::InvalidValue, "value is not permitted"),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+        }
+    }
 }

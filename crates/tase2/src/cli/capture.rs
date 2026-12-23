@@ -3031,8 +3031,10 @@ mod tests {
     #[test]
     fn a_file_that_is_not_a_capture_is_a_format_error() {
         for input in [&b""[..], b"\xA1", b"not a capture file", &[0; 100]] {
-            format_error(input);
-            format_error(&gzip(input));
+            for input in [input, &gzip(input)] {
+                let error = "it does not start like a pcap or pcapng file";
+                assert_eq!(format_error(input), error);
+            }
         }
         // The magic number is correct, and then the file ends or has other data.
         for magic in [PCAP_MAGICS[0], PCAPNG_MAGIC] {
@@ -3134,7 +3136,10 @@ mod tests {
         let long = vec![0; 8_000_000];
         let packets = [(&one, one.len()), (&long, long.len()), (&one, one.len())];
         let file = pcap_with(PcapHeader::default(), &packets);
-        assert!(format_error(&file).contains("after packet 1"));
+        assert_eq!(
+            format_error(&file),
+            "after packet 1: a packet or a block is longer than 8 MB"
+        );
         // The same packet, but the file ends in it.
         let connections = read_connections(&file[..file.len() - 100], PORT).unwrap();
         assert_eq!(connections.len(), 1);
@@ -3161,7 +3166,42 @@ mod tests {
                 read_with_limits(&file[..], PORT, limits)
             };
             assert_eq!(read(24).unwrap().len(), 1);
-            assert!(matches!(read(23), Err(CaptureError::Format(_))));
+            assert_eq!(
+                read(23).unwrap_err().to_string(),
+                "cannot decode the capture file: more than 1 MiB of interface descriptions"
+            );
+        }
+    }
+
+    #[test]
+    fn each_capture_error_has_its_text() {
+        let broken = || io::Error::other("no disk");
+        let cases = [
+            (
+                CaptureError::Io(broken()),
+                "cannot read the capture file: no disk",
+            ),
+            (
+                CaptureError::Format("a reason".into()),
+                "cannot decode the capture file: a reason",
+            ),
+            (
+                CaptureError::Output(broken()),
+                "cannot write the output: no disk",
+            ),
+            (
+                CaptureError::Incomplete("a reason".into()),
+                "the output is not complete: a reason",
+            ),
+            // An error of a format has the text of each of its causes.
+            (
+                CaptureError::Format(format_message(&CaptureError::Io(broken()), 3)),
+                "cannot decode the capture file: after packet 3: cannot read the capture file: \
+                 no disk: no disk",
+            ),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
         }
     }
 
