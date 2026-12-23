@@ -7,8 +7,9 @@
 //!
 //! The reader uses the TCP segments over IPv4 and IPv6 on Ethernet, with or without VLAN tags. It
 //! skips each other packet, each IP fragment, and each packet whose TCP header is not complete in
-//! the capture. It does not examine checksums, because the network card of the sender often writes
-//! them after the capture.
+//! the capture. [`run`](super::decode::run) reports only the packets with another link type. The
+//! reader does not examine checksums, because the network card of the sender often writes them
+//! after the capture.
 //!
 //! The file is not trusted. The limits that [`read_connections`] names keep the memory of the
 //! reader bounded.
@@ -32,7 +33,7 @@ use pcap_file::pcapng::blocks::{
     INTERFACE_DESCRIPTION_BLOCK, PACKET_BLOCK, SECTION_HEADER_BLOCK, SIMPLE_PACKET_BLOCK,
     SYSTEMD_JOURNAL_EXPORT_BLOCK,
 };
-use pcap_file::pcapng::{PcapNgReadError, PcapNgReader, PcapNgState, RawBlock};
+use pcap_file::pcapng::{PcapNgReadError, PcapNgReader, PcapNgState};
 
 use crate::dissect::Side;
 
@@ -65,6 +66,10 @@ const MAX_WAITING_LEN: usize = 1 << 20;
 /// uses.
 const WAITING_COST: usize = 64;
 
+/// The largest distance of a RST from the next octet of its side, in octets: 1 MiB. The reader
+/// ignores a RST with a larger one, with the two exceptions that [`read_connections`] names.
+const MAX_RESET_DISTANCE: u64 = 1 << 20;
+
 const GZIP_MAGIC: [u8; 2] = [0x1F, 0x8B];
 const PCAPNG_MAGIC: [u8; 4] = [0x0A, 0x0D, 0x0D, 0x0A];
 
@@ -84,11 +89,16 @@ pub enum CaptureError {
     #[error("cannot read the capture file: {0}")]
     Io(#[source] io::Error),
     /// The data is not a capture that the reader accepts.
-    #[error("not a valid capture file: {0}")]
+    #[error("cannot decode the capture file: {0}")]
     Format(String),
     /// The output gave an error. The reader itself never returns this.
     #[error("cannot write the output: {0}")]
     Output(#[source] io::Error),
+    /// The reader could not use the full capture. The text has each reason. Only
+    /// [`run`](super::decode::run) returns this, after it wrote the lines of the part that the
+    /// reader could use.
+    #[error("the output is not complete: {0}")]
+    Incomplete(String),
 }
 
 /// The payload of one TCP segment.
@@ -106,6 +116,25 @@ pub struct Segment {
     /// if no SYN or SYN ACK shows where the stream starts. The exception is a capture that cut all
     /// payload of the first packet of the side: the count then has the octets of that packet.
     pub missing: u32,
+}
+
+/// The octets of one side that the capture does not hold, after the last segment of that side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct MissingEnd {
+    /// The number of the first packet that shows the last one of these octets. It can be a packet
+    /// of the other side, with an acknowledgment.
+    pub packet: u32,
+    /// The count of the octets.
+    ///
+    /// The count comes from the length of a cut packet, from the sequence number of a FIN, or from
+    /// an acknowledgment of the other side. A FIN takes one sequence number. If the capture lost
+    /// only the FIN of a side, but holds its acknowledgment, the count is therefore 1.
+    ///
+    /// The reader does not know if an acknowledgment number is plausible, so one wrong number can
+    /// give a wrong count. If the capture has the SYN of the caller, an acknowledgment of the
+    /// called side counts only after a SYN ACK or payload from it.
+    pub count: u64,
 }
 
 /// One TCP connection.
@@ -146,6 +175,21 @@ pub struct Connection {
     /// For a capture with lost or reordered packets, the order between the two sides is therefore
     /// an estimate.
     pub segments: Vec<Segment>,
+    /// The octets of the caller that are missing after its last segment, or `None` if the capture
+    /// shows none. It is also `None` if the capture has no SYN and no packet with payload of that
+    /// side, because the reader then has no place to count from. The same applies if only an
+    /// acknowledgment that does not count shows the octets, see [`MissingEnd::count`].
+    pub caller_missing_end: Option<MissingEnd>,
+    /// The same for the called side.
+    pub called_missing_end: Option<MissingEnd>,
+}
+
+/// What [`read_capture`] gives.
+#[derive(Debug)]
+pub(crate) struct Capture {
+    pub(crate) connections: Vec<Connection>,
+    /// Each reason why the connections do not show the full capture.
+    pub(crate) incomplete: Vec<String>,
 }
 
 /// Reads a pcap or pcapng stream, also with gzip compression, and returns each TCP connection that
@@ -154,10 +198,20 @@ pub struct Connection {
 /// The segments of a connection are in stream order: no octet is repeated, and a segment that
 /// arrives early waits for its turn. The connections have the order of their first packets.
 ///
-/// A connection ends at a RST, or when both sides sent a FIN. Between two endpoints, a new
-/// connection starts at each of these packets:
+/// A connection ends at a RST, or when both sides sent a FIN. The reader ignores a RST with a
+/// sequence number that is before the next octet of its side, or more than 1 MiB after it. There
+/// are two exceptions, which always count:
+///
+/// - A RST with the last acknowledgment number of the other side. The other side expects that
+///   number. If the capture has the SYN of the caller, the numbers of the called side count from
+///   its first SYN ACK or payload. An earlier number can be from an older connection.
+/// - A RST from a side with no known octet, for example the answer to a SYN that a server refuses.
+///
+/// Between two endpoints, a new connection starts at each of these packets:
 ///
 /// - A SYN, except a repeated SYN with the same sequence number before the end of the connection.
+///   The repeated SYN also starts a connection if the capture has payload of the called side
+///   before it, but no SYN ACK. That payload can be from an older connection.
 /// - A SYN ACK that does not acknowledge the SYN of the connection in progress, and each SYN ACK
 ///   after the end. The capture then does not hold the SYN of the new connection.
 /// - After the end, a packet with payload that is not only a repeat of octets of the ended
@@ -171,17 +225,21 @@ pub struct Connection {
 ///
 /// These rules can split one connection. A late SYN ACK for an older SYN does that, and so does a
 /// SYN ACK that acknowledges payload of the SYN. [`Connection::starts_at_syn`] is `false` for the
-/// later part.
+/// later part. A repeated SYN after payload of the called side can also split one. The field is
+/// then `false` for the earlier part.
 ///
-/// The reader can join two connections only if the capture lost the end of the first one. It does
-/// so if the capture also lost the SYN and the SYN ACK of the second one, or if both have the same
-/// sequence numbers.
+/// The reader can join two connections only if the capture lost the end of the first one, or if the
+/// reader ignored the RST that ended it. It does so if the capture also lost the SYN and the SYN
+/// ACK of the second one, or if both have the same sequence numbers.
 ///
 /// The result does not have a connection with no SYN, no SYN ACK, and no payload, because nothing
 /// shows which end is the caller.
 ///
 /// A file that ends in the middle of a packet gives the connections up to that point. A damaged
-/// length that points after the end of the file has the same effect.
+/// length that points after the end of the file has the same effect. The function does not report
+/// this, and it does not report a packet with a link type other than Ethernet. The function
+/// [`run`](super::decode::run) reports both. A file that is cut exactly between two packets has no
+/// sign of the cut, so nothing reports it.
 ///
 /// The function returns each payload, so it holds the capture in memory. For a large capture, it
 /// uses at most about three times the length of the capture data (a measured factor of 2.9). The
@@ -195,15 +253,66 @@ pub struct Connection {
 /// - [`CaptureError::Format`] if the data is not a capture, if it is damaged, or if it is over a
 ///   limit of the reader: 1 GiB for the capture data after decompression, 65,536 connections,
 ///   8 MB for one packet, and 1 MiB for the interface descriptions in one section of a pcapng file.
+///
+/// For a capture over the limit of the data or of the connections, filter it by address first. Then
+/// read each part. A split by time also works, but a connection that continues in a later part has
+/// no start there.
 pub fn read_connections(input: impl Read, port: u16) -> Result<Vec<Connection>, CaptureError> {
     read_with_limits(input, port, LIMITS)
 }
 
 fn read_with_limits(
-    mut input: impl Read,
+    input: impl Read,
     port: u16,
     limits: ReaderLimits,
 ) -> Result<Vec<Connection>, CaptureError> {
+    match read_flows(input, port, limits)? {
+        (_, Some(Stop::Damage(message))) => Err(CaptureError::Format(message)),
+        (flows, _) => Ok(flows.into_connections()),
+    }
+}
+
+/// Reads a capture like [`read_connections`], and also gives each reason for an incomplete result.
+///
+/// The end of the file in the middle of a record is such a reason, and so is a record that is not
+/// valid. The result then has the connections up to that point. Packets with a link type other than
+/// Ethernet are the third reason.
+///
+/// # Errors
+///
+/// The errors of [`read_connections`], except the one for damage after the start of the file.
+pub(crate) fn read_capture(input: impl Read, port: u16) -> Result<Capture, CaptureError> {
+    let (flows, stop) = read_flows(input, port, LIMITS)?;
+    let mut incomplete = Vec::new();
+    incomplete.extend(stop.map(|stop| match stop {
+        Stop::Cut(reason) => format!("{reason}, after packet {}", flows.packet),
+        Stop::Damage(message) => message,
+    }));
+    if flows.other_links > 0 {
+        let count = flows.other_links;
+        incomplete.push(format!(
+            "{count} packets have a link type other than Ethernet"
+        ));
+    }
+    Ok(Capture {
+        connections: flows.into_connections(),
+        incomplete,
+    })
+}
+
+/// Why the reader stopped before the end of the capture.
+enum Stop {
+    /// The file ends too early.
+    Cut(&'static str),
+    /// The data is damaged. The text is the one of the error.
+    Damage(String),
+}
+
+fn read_flows(
+    mut input: impl Read,
+    port: u16,
+    limits: ReaderLimits,
+) -> Result<(Flows, Option<Stop>), CaptureError> {
     let start = read_start(&mut input, 2).map_err(data_error)?;
     let input = start.chain(input);
     let input: Box<dyn Read + '_> = if start == GZIP_MAGIC {
@@ -218,16 +327,16 @@ fn read_with_limits(
     let magic = read_start(&mut data, 4).map_err(data_error)?;
     let data = magic.chain(data);
     let mut flows = Flows::new(port, limits.connections);
-    if magic == PCAPNG_MAGIC {
-        read_pcapng(data, &mut flows, limits.interfaces_len)?;
+    let stop = if magic == PCAPNG_MAGIC {
+        read_pcapng(data, &mut flows, limits.interfaces_len)?
     } else if PCAP_MAGICS.iter().any(|pcap| magic == pcap) {
-        read_pcap(data, &mut flows)?;
+        read_pcap(data, &mut flows)?
     } else {
         return Err(CaptureError::Format(
             "it does not start like a pcap or pcapng file".into(),
         ));
-    }
-    Ok(flows.into_connections())
+    };
+    Ok((flows, stop))
 }
 
 /// Reads up to `len` octets.
@@ -236,6 +345,11 @@ fn read_start(input: &mut impl Read, len: u64) -> io::Result<Vec<u8>> {
     input.take(len).read_to_end(&mut start)?;
     Ok(start)
 }
+
+/// The error of [`Limited`].
+#[derive(Debug, thiserror::Error)]
+#[error("more than 1 GiB of capture data (filter the capture by address, and decode each part)")]
+struct DataLimit;
 
 /// Gives an error for more than `left` octets.
 struct Limited<R> {
@@ -251,9 +365,8 @@ impl<R: Read> Read for Limited<R> {
                 result => break result?,
             }
         };
-        self.left = self.left.checked_sub(count as u64).ok_or_else(|| {
-            io::Error::new(ErrorKind::InvalidData, "more than 1 GiB of capture data")
-        })?;
+        let left = self.left.checked_sub(count as u64);
+        self.left = left.ok_or_else(|| io::Error::new(ErrorKind::InvalidData, DataLimit))?;
         Ok(count)
     }
 }
@@ -269,78 +382,96 @@ fn data_error(error: io::Error) -> CaptureError {
     }
 }
 
-/// Converts an error of the pcap or pcapng format, with its causes.
-fn format_error(error: &dyn Error, packet: u32) -> CaptureError {
+/// Returns the text for an error of the pcap or pcapng format, with its causes.
+fn format_message(error: &dyn Error, packet: u32) -> String {
     let mut message = format!("{error}");
     let mut source = error.source();
     while let Some(cause) = source {
         message = format!("{message}: {cause}");
         source = cause.source();
     }
-    CaptureError::Format(format!("after packet {packet}: {message}"))
+    format!("after packet {packet}: {message}")
 }
 
-fn pcap_error(error: PcapReadError, packet: u32) -> CaptureError {
-    match error {
-        PcapReadError::Io(error) => data_error(error),
-        PcapReadError::Validation(error) => format_error(&error, packet),
-    }
-}
-
-fn pcapng_error(error: PcapNgReadError, packet: u32) -> CaptureError {
-    match error {
-        PcapNgReadError::Io(error) => data_error(error),
-        error => format_error(&error, packet),
-    }
+/// Converts an error in the header of the file.
+fn header_error(error: &dyn Error) -> CaptureError {
+    CaptureError::Format(format_message(error, 0))
 }
 
 fn is_end(error: &io::Error) -> bool {
     error.kind() == ErrorKind::UnexpectedEof
 }
 
-/// Finds the reason why the data ends in the middle of a packet. `rest` is the data that the
-/// reader of the format did not take.
+/// Finds the reason for an error of the data after the header of the file. `rest` is the data that
+/// the reader of the format did not take.
 ///
-/// The end of the file is not an error. The readers of the formats give the same error for a packet
-/// that is longer than their buffer, and then `rest` has more data.
-fn check_end(mut rest: impl Read, packet: u32) -> Result<(), CaptureError> {
-    match read_start(&mut rest, 1) {
-        Ok(octets) if !octets.is_empty() => Err(CaptureError::Format(format!(
-            "after packet {packet}: a packet or a block is longer than 8 MB"
-        ))),
-        Err(error) if !is_end(&error) => Err(data_error(error)),
-        _ => Ok(()),
+/// The end of the file is not an error of the input, and damaged data is not one either. The
+/// readers of the formats give the same error for the end of the file and for a packet that is
+/// longer than their buffer, and then `rest` has more data.
+fn stop_reason(error: io::Error, mut rest: impl Read, packet: u32) -> Result<Stop, CaptureError> {
+    let error = if is_end(&error) {
+        match read_start(&mut rest, 1) {
+            Ok(octets) if octets.is_empty() => {
+                return Ok(Stop::Cut("the file ends in the middle of a record"));
+            }
+            Ok(_) => {
+                return Ok(Stop::Damage(format!(
+                    "after packet {packet}: a packet or a block is longer than 8 MB"
+                )));
+            }
+            // Only the decoder of gzip gives this kind, for a file that ends too early.
+            Err(error) if is_end(&error) => {
+                return Ok(Stop::Cut("the compressed data is not complete"));
+            }
+            Err(error) => error,
+        }
+    } else {
+        error
+    };
+    let is_limit = matches!(error.get_ref(), Some(source) if source.is::<DataLimit>());
+    match data_error(error) {
+        CaptureError::Format(message) if !is_limit => Ok(Stop::Damage(message)),
+        error => Err(error),
     }
 }
 
-fn read_pcap(data: impl Read, flows: &mut Flows) -> Result<(), CaptureError> {
-    let mut reader = PcapReader::new(data).map_err(|error| pcap_error(error, 0))?;
+/// Reads the packets of a pcap file. The result is `None` at the end of the file.
+fn read_pcap(data: impl Read, flows: &mut Flows) -> Result<Option<Stop>, CaptureError> {
+    let mut reader = PcapReader::new(data).map_err(|error| match error {
+        PcapReadError::Io(error) => data_error(error),
+        PcapReadError::Validation(error) => header_error(&error),
+    })?;
     let link = reader.header().datalink;
     let error = loop {
         match reader.next_raw_packet() {
             Some(Ok(packet)) => flows.add(Some(link), &packet.data, packet.orig_len)?,
             Some(Err(error)) => break error,
-            None => return Ok(()),
+            None => return Ok(None),
         }
     };
-    match error {
-        PcapReadError::Io(error) if is_end(&error) => check_end(reader.into_inner(), flows.packet),
-        error => Err(pcap_error(error, flows.packet)),
-    }
+    let stop = match error {
+        PcapReadError::Io(error) => stop_reason(error, reader.into_inner(), flows.packet)?,
+        PcapReadError::Validation(error) => Stop::Damage(format_message(&error, flows.packet)),
+    };
+    Ok(Some(stop))
 }
 
+/// Reads the packets of a pcapng file. The result is `None` at the end of the file.
 fn read_pcapng(
     data: impl Read,
     flows: &mut Flows,
     max_interfaces_len: usize,
-) -> Result<(), CaptureError> {
-    let mut reader = PcapNgReader::new(data).map_err(|error| pcapng_error(error, 0))?;
+) -> Result<Option<Stop>, CaptureError> {
+    let mut reader = PcapNgReader::new(data).map_err(|error| match error {
+        PcapNgReadError::Io(error) => data_error(error),
+        error => header_error(&error),
+    })?;
     let mut interfaces_len = 0_usize;
     let error = loop {
         let (block, state) = match reader.next_raw_block() {
             Some(Ok(block)) => block,
             Some(Err(error)) => break error,
-            None => return Ok(()),
+            None => return Ok(None),
         };
         match block.type_ {
             SECTION_HEADER_BLOCK => interfaces_len = 0,
@@ -353,7 +484,12 @@ fn read_pcapng(
                 }
             }
             ENHANCED_PACKET_BLOCK | SIMPLE_PACKET_BLOCK | PACKET_BLOCK => {
-                add_block(block, state, flows)?;
+                match block.try_into_block(state) {
+                    Ok(block) => add_block(block, state, flows)?,
+                    Err(error) => {
+                        return Ok(Some(Stop::Damage(format_message(&error, flows.packet))));
+                    }
+                }
             }
             // Wireshark gives these records a number too.
             SYSTEMD_JOURNAL_EXPORT_BLOCK | CUSTOM_BLOCK_COPIABLE | CUSTOM_BLOCK_NON_COPIABLE => {
@@ -362,23 +498,15 @@ fn read_pcapng(
             _ => {}
         }
     };
-    match error {
-        PcapNgReadError::Io(error) if is_end(&error) => {
-            check_end(reader.into_inner(), flows.packet)
-        }
-        error => Err(pcapng_error(error, flows.packet)),
-    }
+    let stop = match error {
+        PcapNgReadError::Io(error) => stop_reason(error, reader.into_inner(), flows.packet)?,
+        error => Stop::Damage(format_message(&error, flows.packet)),
+    };
+    Ok(Some(stop))
 }
 
 /// Adds the packet of a pcapng block.
-fn add_block(
-    block: RawBlock<'_>,
-    state: &PcapNgState,
-    flows: &mut Flows,
-) -> Result<(), CaptureError> {
-    let block = block
-        .try_into_block(state)
-        .map_err(|error| format_error(&error, flows.packet))?;
+fn add_block(block: Block<'_>, state: &PcapNgState, flows: &mut Flows) -> Result<(), CaptureError> {
     let (interface, frame, len) = match block {
         Block::EnhancedPacket(p) => (p.interface_id, p.data, p.original_len),
         Block::Packet(p) => (p.interface_id.into(), p.data, p.original_len),
@@ -489,6 +617,8 @@ struct Flows {
     max_connections: usize,
     /// The number of the last packet.
     packet: u32,
+    /// The count of packets with a known link type other than Ethernet.
+    other_links: u32,
     all: Vec<Flow>,
     /// The position in `all` of the last connection of each pair of endpoints.
     last: HashMap<(SocketAddr, SocketAddr), usize>,
@@ -500,6 +630,7 @@ impl Flows {
             port,
             max_connections,
             packet: 0,
+            other_links: 0,
             all: Vec::new(),
             last: HashMap::new(),
         }
@@ -515,6 +646,7 @@ impl Flows {
     ) -> Result<(), CaptureError> {
         self.packet = self.packet.saturating_add(1);
         if link != Some(DataLink::ETHERNET) {
+            self.other_links = self.other_links.saturating_add(link.is_some().into());
             return Ok(());
         }
         let Some(tcp) = Tcp::parse(frame, original_len) else {
@@ -534,7 +666,11 @@ impl Flows {
         } else {
             let index = self.all.len();
             if index >= self.max_connections {
-                return Err(CaptureError::Format("more than 65,536 connections".into()));
+                return Err(CaptureError::Format(
+                    "more than 65,536 connections \
+                     (filter the capture by address, and decode each part)"
+                        .into(),
+                ));
             }
             self.all.push(Flow::new(&tcp));
             self.last.insert(pair, index);
@@ -579,6 +715,8 @@ impl Flow {
                 called: ends.1,
                 starts_at_syn: false,
                 segments: Vec::new(),
+                caller_missing_end: None,
+                called_missing_end: None,
             },
             call,
             has_caller: call.is_some(),
@@ -603,6 +741,11 @@ impl Flow {
             None => (tcp.source, tcp.seq),
             Some(ack) => (tcp.destination, ack),
         };
+        // Payload of the called side before its SYN ACK can be from an older connection. The
+        // repeated SYN then starts the new one.
+        if tcp.ack.is_none() && self.called.next.is_some() && self.called.is_first_exact.is_none() {
+            return false;
+        }
         !self.has_ended() && self.call == Some(call) && self.connection.caller == caller
     }
 
@@ -617,19 +760,37 @@ impl Flow {
         }
         let connection = &mut self.connection;
         if !self.has_caller && tcp.has_payload() {
-            // The streams are still empty, so they do not change places.
+            // The two streams have no octet yet. Only a FIN and an acknowledgment can have changed
+            // them.
             if tcp.source != connection.caller {
                 mem::swap(&mut connection.caller, &mut connection.called);
+                mem::swap(&mut self.caller.has_fin, &mut self.called.has_fin);
+                mem::swap(&mut self.caller.acknowledged, &mut self.called.acknowledged);
             }
             self.has_caller = true;
         }
-        self.has_reset |= tcp.rst;
         let (stream, other) = if tcp.source == connection.caller {
             (&mut self.caller, &mut self.called)
         } else {
             (&mut self.called, &mut self.caller)
         };
+        if tcp.rst {
+            if !stream.accepts_reset(tcp.seq) {
+                return;
+            }
+            self.has_reset = true;
+        }
         if let Some(ack) = tcp.ack {
+            // Before the called side answers the SYN, its number can be from an older connection.
+            let is_answer = stream.side == Side::Caller || stream.next.is_some();
+            let is_current = is_answer || other.is_first_exact.is_none();
+            if is_current {
+                other.count_acknowledged(ack, packet);
+            }
+            // The caller can also refuse the answer itself, with a RST at the number of the answer.
+            if is_current || tcp.syn || tcp.has_payload() {
+                other.acknowledged = Some(ack);
+            }
             other.acknowledge(ack, &mut connection.segments);
         }
         stream.add(packet, tcp, &mut connection.segments);
@@ -650,6 +811,8 @@ impl Flow {
             connection.segments.push(segment);
         }
         connection.segments.extend(answers);
+        connection.caller_missing_end = self.caller.missing_end();
+        connection.called_missing_end = self.called.missing_end();
         self.has_caller.then_some(connection)
     }
 }
@@ -672,6 +835,12 @@ struct Stream {
     /// The position after the last octet that was sent in order. The capture did not hold the
     /// octets between `next` and this position until now, and no segment waits for them.
     sent: u64,
+    /// The position after the last payload octet that a packet of either side shows, and the first
+    /// packet that shows it.
+    end: (u64, u32),
+    /// The last acknowledgment number of the other side. After the SYN of the caller, the numbers
+    /// of the called side count only from its first SYN ACK or payload.
+    acknowledged: Option<u32>,
     /// The ranges of positions that the packets had, also the octets that the capture cut. Each
     /// range has its start and its end, and there is a gap between two ranges.
     ranges: BTreeMap<u64, u64>,
@@ -703,6 +872,8 @@ impl Stream {
             has_fin: false,
             next: None,
             sent: 0,
+            end: (0, 0),
+            acknowledged: None,
             ranges: BTreeMap::new(),
             waiting: BTreeMap::new(),
             waiting_len: 0,
@@ -717,6 +888,23 @@ impl Stream {
     fn position(&self, seq: u32) -> u64 {
         let distance = seq.wrapping_sub((self.sent & 0xFFFF_FFFF) as u32);
         self.sent.wrapping_add_signed(distance.cast_signed().into())
+    }
+
+    /// Returns `true` if a RST of this side with this sequence number ends the connection. An
+    /// endpoint ignores a RST that is not in its window (RFC 5961), so another one says nothing.
+    /// The window starts at the acknowledgment number of the endpoint.
+    fn accepts_reset(&self, seq: u32) -> bool {
+        let distance = self.position(seq).checked_sub(self.sent);
+        self.next.is_none()
+            || self.acknowledged == Some(seq)
+            || distance.is_some_and(|distance| distance <= MAX_RESET_DISTANCE)
+    }
+
+    /// Returns the octets that are missing after the last segment, if nothing waits.
+    fn missing_end(&self) -> Option<MissingEnd> {
+        let (end, packet) = self.end;
+        let count = end.checked_sub(self.next?).filter(|&count| count > 0)?;
+        Some(MissingEnd { packet, count })
     }
 
     /// Returns `true` if earlier packets had each payload octet of the segment.
@@ -739,7 +927,10 @@ impl Stream {
     }
 
     fn add(&mut self, packet: u32, tcp: &Tcp<'_>, segments: &mut Vec<Segment>) {
-        self.has_fin |= tcp.fin;
+        // If a side has a FIN but no payload before its first SYN ACK, the reader takes the FIN for
+        // one of an older connection.
+        let is_start = tcp.syn && self.next.is_none();
+        self.has_fin = tcp.fin || (self.has_fin && !is_start);
         // The start of a stream does not come from a segment with no octets, because the sequence
         // number of a keep-alive segment is an old one.
         let is_fin = tcp.fin && self.next.is_some();
@@ -755,8 +946,15 @@ impl Stream {
         let next = *self.next.get_or_insert((1 << 32) | u64::from(first));
         self.sent = self.sent.max(next);
         let position = self.position(tcp.seq);
+        let end = position.saturating_add(tcp.payload_len());
+        if end > self.end.0 {
+            self.end = (end, packet);
+        } else if tcp.fin && self.end.0 == end.saturating_add(1) {
+            // An acknowledgment that came before this FIN also counts it.
+            self.end.0 = end;
+        }
         if tcp.has_payload() {
-            self.add_range(position, position.saturating_add(tcp.payload_len()));
+            self.add_range(position, end);
         }
         let part = Part {
             payload: tcp.payload.to_vec(),
@@ -780,6 +978,15 @@ impl Stream {
     /// Uses an acknowledgment number of the other side, which has each octet before that number.
     fn acknowledge(&mut self, ack: u32, segments: &mut Vec<Segment>) {
         self.release(self.position(ack), segments);
+    }
+
+    /// Uses the same number for the count of the octets that are missing at the end.
+    fn count_acknowledged(&mut self, ack: u32, packet: u32) {
+        let position = self.position(ack);
+        // After a FIN, the number can also count the FIN.
+        if self.next.is_some() && !self.has_fin && position > self.end.0 {
+            self.end = (position, packet);
+        }
     }
 
     /// Releases each part that starts before `end`, and then each part that follows with no gap.
@@ -835,18 +1042,20 @@ mod tests {
     use flate2::write::GzEncoder;
     use pcap_file::Endianness;
     use pcap_file::pcap::{PcapHeader, PcapTsResolution, PcapWriter, RawPcapPacket};
-    use pcap_file::pcapng::PcapNgWriter;
     use pcap_file::pcapng::blocks::enhanced_packet::{EnhancedPacketBlock, EnhancedPacketOption};
     use pcap_file::pcapng::blocks::interface_description::{
         InterfaceDescriptionBlock, InterfaceDescriptionOption, InterfaceTsResolution,
     };
     use pcap_file::pcapng::blocks::packet::PacketBlock;
     use pcap_file::pcapng::blocks::simple_packet::SimplePacketBlock;
+    use pcap_file::pcapng::{PcapNgWriter, RawBlock};
     use proptest::collection::vec;
     use proptest::prelude::*;
     use proptest::sample::select;
 
     use super::*;
+    use crate::cli::decode::{DecodeOptions, run};
+    use crate::testdata::{CC, CR};
 
     const PORT: u16 = 102;
 
@@ -1421,6 +1630,30 @@ mod tests {
     }
 
     #[test]
+    fn separates_two_clients_of_a_server_with_the_smallest_address() {
+        let server = ([192, 0, 2, 1], PORT);
+        let clients = [2, 3].map(|host| ([192, 0, 2, host], 50_000));
+        let connections = connections(&[
+            frame(clients[0], server, 100, "A", b"one"),
+            frame(clients[1], server, 700, "A", b"other"),
+            frame(clients[0], server, 103, "A", b"two"),
+        ]);
+        let ends: Vec<_> = connections.iter().map(|c| (c.caller, c.called)).collect();
+        assert_eq!(ends, clients.map(|c| (address(c), address(server))));
+        assert_eq!(
+            segments(&connections[0]),
+            [
+                (1, Side::Caller, 0, &b"one"[..]),
+                (3, Side::Caller, 0, b"two"),
+            ]
+        );
+        assert_eq!(
+            segments(&connections[1]),
+            [(2, Side::Caller, 0, &b"other"[..])]
+        );
+    }
+
+    #[test]
     fn a_second_syn_starts_a_second_connection() {
         let second = frame(CLIENT, SERVER, 7_999, "S", b"");
         // The other end sends this one, so it does not repeat the SYN before it.
@@ -1506,6 +1739,324 @@ mod tests {
     fn a_reset_ends_a_connection() {
         check_end(&[frame(CLIENT, SERVER, 103, "R", b"")]);
         check_end(&[frame(SERVER, CLIENT, 506, "RA", b"")]);
+    }
+
+    #[test]
+    fn a_reset_far_from_the_next_octet_does_not_end_a_connection() {
+        const MIB: u32 = 1 << 20;
+        // The next octet of the client is the one at 103, and the one of the server is at 500.
+        for (from, to, next) in [(CLIENT, SERVER, 103_u32), (SERVER, CLIENT, 500)] {
+            for (seq, ends) in [
+                (next - 1, false),
+                (next, true),
+                (next + MIB, true),
+                (next + MIB + 1, false),
+                (next.wrapping_sub(1 << 31), false),
+            ] {
+                let frames = [
+                    syn(),
+                    syn_ack(),
+                    from_client(100, b"one"),
+                    frame(from, to, seq, "R", b""),
+                    from_client(103, b"two"),
+                ];
+                let connections = connections(&frames);
+                let counts: Vec<_> = connections.iter().map(|c| c.segments.len()).collect();
+                let expected = if ends { vec![1, 1] } else { vec![2] };
+                assert_eq!(counts, expected, "{seq}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_next_octet_for_a_reset_comes_after_the_octets_that_the_capture_cuts() {
+        let one = from_client(100, b"one");
+        let reset = |seq| frame(CLIENT, SERVER, seq, "R", b"");
+        for (seq, count) in [(102, 1), (103, 2)] {
+            let (reset, two) = (reset(seq), from_client(103, b"two"));
+            let packets = [
+                (&syn(), HEADERS_LEN),
+                (&one, HEADERS_LEN + 1),
+                (&reset, HEADERS_LEN),
+                (&two, HEADERS_LEN + 3),
+            ];
+            let file = pcap_with(PcapHeader::default(), &packets);
+            assert_eq!(read_connections(&file[..], PORT).unwrap().len(), count);
+        }
+    }
+
+    #[test]
+    fn a_reset_that_does_not_count_has_no_effect() {
+        // The two segments of the client wait for the octets before them. A RST that counts would
+        // confirm the gap, and its acknowledgment number is above each octet of the client.
+        let frames = |reset| {
+            [
+                syn(),
+                syn_ack(),
+                from_client(104, b"b"),
+                with_ack(9_000, frame(SERVER, CLIENT, reset, "RA", b"")),
+                from_server(500, b"one"),
+                from_client(100, b"fill"),
+            ]
+        };
+        let connection = connection(&frames(499));
+        assert_eq!(
+            segments(&connection),
+            [
+                (5, Side::Called, 0, &b"one"[..]),
+                (6, Side::Caller, 0, b"fill"),
+                (3, Side::Caller, 0, b"b"),
+            ]
+        );
+        assert_eq!(connection.caller_missing_end, None);
+        let missing = MissingEnd {
+            packet: 4,
+            count: 8_895,
+        };
+        let ended = connections(&frames(500));
+        assert_eq!(ended[0].caller_missing_end, Some(missing));
+        assert_eq!(segments(&ended[0]), [(3, Side::Caller, 4, &b"b"[..])]);
+    }
+
+    #[test]
+    fn a_reset_of_a_side_with_no_known_octet_ends_a_connection() {
+        // The server refuses the first SYN, and the client sends it again. A refusal has the
+        // sequence number 0. The reader accepts each number, because it knows no octet of the
+        // server.
+        for seq in [0, 3_000_000_000] {
+            let refusal = with_ack(100, frame(SERVER, CLIENT, seq, "RA", b""));
+            let frames = [syn(), refusal, syn(), syn_ack(), from_client(100, b"one")];
+            let connections = connections(&frames);
+            assert_eq!(connections.len(), 2, "{seq}");
+            assert!(!connections[0].starts_at_syn && connections[1].starts_at_syn);
+            assert_eq!(segments(&connections[0]), []);
+            assert_eq!(connections[1].segments.len(), 1);
+        }
+    }
+
+    /// Returns the result of the `decode` command for a capture, and its lines.
+    fn decoded(frames: &[Vec<u8>]) -> (u32, String) {
+        let mut out = Vec::new();
+        let errors = run(&pcap(frames)[..], &DecodeOptions::default(), &mut out).unwrap();
+        (errors, String::from_utf8(out).unwrap())
+    }
+
+    /// Returns a TPKT frame with this TPDU.
+    fn tpkt(tpdu: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(tpdu.len()).unwrap().checked_add(4).unwrap();
+        [&[3, 0, 0, len], tpdu].concat()
+    }
+
+    #[test]
+    fn a_reset_at_the_last_acknowledgment_number_ends_a_connection() {
+        let (request, confirm) = (tpkt(CR), tpkt(CC));
+        assert_eq!((request.len(), confirm.len()), (22, 14));
+        let first = [
+            syn(),
+            syn_ack(),
+            from_client(100, &request),
+            with_ack(122, from_server(500, &confirm)),
+            frame(CLIENT, SERVER, 122, "FA", b""),
+            // This data crosses the FIN, so it does not acknowledge it. The client has closed its
+            // end, and it answers with a RST at the number that the server expects.
+            with_ack(122, from_server(514, &confirm)),
+        ];
+        let reset = |seq| frame(CLIENT, SERVER, seq, "R", b"");
+        // A later connection, with no SYN and no SYN ACK. One has lower sequence numbers, and one
+        // has higher ones.
+        for start in [10, 9_000] {
+            let later = [0, 22, 44].map(|i| from_client(start + i, &request));
+            let frames = [&first[..], &[reset(122)], &later].concat();
+            let connections = connections(&frames);
+            assert_eq!(connections.len(), 2, "{start}");
+            assert!(!connections[1].starts_at_syn);
+            let (errors, text) = decoded(&frames);
+            assert_eq!((errors, text.lines().count()), (1, 4), "{text}");
+            let last = text.lines().last().unwrap();
+            assert!(last.starts_with("8 192.0.2.1:50000 > 192.0.2.2:102 LOST "));
+        }
+        // An older acknowledgment number does not count, and neither does a number far away.
+        for seq in [100, 121, 124 + (1 << 20)] {
+            let frames = [&first[..], &[reset(seq), from_client(9_000, b"x")]].concat();
+            assert_eq!(connections(&frames).len(), 1, "{seq}");
+        }
+        // The number also counts if it comes before the packet that shows which end is the caller.
+        let frames = [
+            with_ack(100, from_server(500, b"")),
+            from_client(100, b"one"),
+            reset(100),
+            from_client(9_000, b"x"),
+        ];
+        assert_eq!(connections(&frames).len(), 2);
+        // With no SYN, the number also counts if the called side has no known octet.
+        let frames = [
+            from_client(100, b"one"),
+            with_ack(101, from_server(500, b"")),
+            reset(101),
+            from_client(9_000, b"x"),
+        ];
+        assert_eq!(connections(&frames).len(), 2);
+        // The number of the first SYN ACK counts.
+        let frames = [
+            syn(),
+            syn_ack(),
+            from_client(100, b"one"),
+            reset(100),
+            from_client(9_000, b"x"),
+        ];
+        assert_eq!(connections(&frames).len(), 2);
+        // The last number counts, and not the largest one.
+        let frames = [
+            syn(),
+            syn_ack(),
+            with_ack(1_500_000_000, from_server(500, b"")),
+            with_ack(100, from_server(500, b"")),
+            reset(1_500_000_000),
+            from_client(100, b"one"),
+        ];
+        assert_eq!(connection(&frames).segments.len(), 1);
+    }
+
+    #[test]
+    fn a_fin_before_the_syn_ack_is_from_an_older_connection() {
+        const OLD: u32 = 1_500_000_000;
+        let start = [
+            syn(),
+            with_ack(OLD, frame(SERVER, CLIENT, 7_000, "FA", b"")),
+            frame(CLIENT, SERVER, OLD, "R", b""),
+            syn(),
+            syn_ack(),
+            from_client(100, &tpkt(CR)),
+            frame(CLIENT, SERVER, 122, "FA", b""),
+        ];
+        // The FIN of the client does not end the connection, because the server sent no FIN in it.
+        let frames = [&start[..], &[from_server(500, &tpkt(CC))]].concat();
+        check_cr_and_cc(&frames);
+    }
+
+    #[test]
+    fn a_reset_for_the_payload_of_an_older_connection_ends_a_connection() {
+        // The server sends data of the older connection, and the reader takes it for data of the
+        // new one. The RST and the repeated SYN then start a connection with no old data.
+        const OLD: u32 = 1_500_000_000;
+        let frames = [
+            syn(),
+            with_ack(OLD, from_server(7_000, b"old")),
+            frame(CLIENT, SERVER, OLD, "R", b""),
+            syn(),
+            syn_ack(),
+            from_client(100, &tpkt(CR)),
+            with_ack(122, from_server(500, &tpkt(CC))),
+        ];
+        let connections = connections(&frames);
+        assert_eq!(connections.len(), 2);
+        assert!(!connections[0].starts_at_syn && connections[1].starts_at_syn);
+        let (errors, text) = decoded(&frames);
+        assert_eq!((errors, text.lines().count()), (1, 3), "{text}");
+        assert!(text.lines().next().unwrap().starts_with("2 "));
+        let mut lines = text.lines().skip(1);
+        assert!(lines.all(|line| line.contains(" COTP C")), "{text}");
+    }
+
+    /// A SYN, then an answer from a server that still has an older connection with the same ends,
+    /// and then the RST of the client at the old acknowledgment number. The client continues to
+    /// wait for the SYN ACK (RFC 9293, section 3.10.7.3).
+    fn refused_answer(old: u32) -> [Vec<u8>; 3] {
+        [
+            syn(),
+            with_ack(old, from_server(7_000, b"")),
+            frame(CLIENT, SERVER, old, "R", b""),
+        ]
+    }
+
+    /// Asserts that the packets are one connection, and that the `decode` command prints only its
+    /// CR and its CC.
+    fn check_cr_and_cc(frames: &[Vec<u8>]) {
+        let (errors, text) = decoded(frames);
+        assert_eq!((errors, text.lines().count()), (0, 2), "{text}");
+        assert!(text.lines().all(|line| line.contains(" COTP C")), "{text}");
+        assert!(connection(frames).starts_at_syn);
+    }
+
+    #[test]
+    fn a_reset_for_an_older_connection_does_not_end_the_new_one() {
+        let talk = [
+            from_client(100, &tpkt(CR)),
+            with_ack(122, from_server(500, &tpkt(CC))),
+        ];
+        // The old number is after the one of the SYN, or before it.
+        for old in [1_500_000_000, 4_000_000_000] {
+            let [syn, answer, reset] = refused_answer(old);
+            let start = [syn.clone(), answer.clone(), reset.clone(), syn_ack()];
+            check_cr_and_cc(&[&start[..], &talk].concat());
+            let start = [syn, answer, syn_ack(), reset];
+            check_cr_and_cc(&[&start[..], &talk].concat());
+        }
+    }
+
+    #[test]
+    fn a_repeated_syn_after_a_reset_for_an_older_connection_starts_no_connection() {
+        for old in [1_500_000_000, 4_000_000_000] {
+            let talk = [
+                syn(),
+                syn_ack(),
+                from_client(100, &tpkt(CR)),
+                with_ack(122, from_server(500, &tpkt(CC))),
+            ];
+            check_cr_and_cc(&[&refused_answer(old)[..], &talk].concat());
+        }
+    }
+
+    #[test]
+    fn a_repeated_syn_after_payload_of_an_older_connection_starts_a_connection() {
+        // The payload was on its way when the RST ended the older connection. The client answers it
+        // with a second RST, which the capture lost or has after the repeated SYN.
+        for old in [1_500_000_000, 4_000_000_000] {
+            let payload = with_ack(old, from_server(7_000, &tpkt(CC)));
+            let start = [&refused_answer(old)[..], &[payload, syn()]].concat();
+            let talk = [
+                syn_ack(),
+                from_client(100, &tpkt(CR)),
+                with_ack(122, from_server(500, &tpkt(CC))),
+            ];
+            let reset = frame(CLIENT, SERVER, old, "R", b"");
+            for late in [&[][..], &[reset]] {
+                let frames = [&start[..], late, &talk].concat();
+                let (errors, text) = decoded(&frames);
+                assert_eq!((errors, text.lines().count()), (1, 3), "{text}");
+                let lines: Vec<_> = text.lines().collect();
+                assert!(lines[0].starts_with("4 192.0.2.2:102 > 192.0.2.1:50000 LOST "));
+                assert!(lines[1].contains(" COTP CR"), "{text}");
+                assert!(lines[2].contains(" COTP CC"), "{text}");
+                let connections = connections(&frames);
+                assert_eq!(connections.len(), 2);
+                assert!(!connections[0].starts_at_syn && connections[1].starts_at_syn);
+            }
+        }
+    }
+
+    #[test]
+    fn a_fin_before_the_first_payload_belongs_to_its_sender() {
+        // With no SYN and no SYN ACK, the client is the caller, because it sends the first payload.
+        let frames = [
+            frame(SERVER, CLIENT, 500, "FA", b""),
+            from_client(100, b"one"),
+            frame(CLIENT, SERVER, 103, "FA", b""),
+            from_client(9_000, b"new"),
+        ];
+        let connections = connections(&frames);
+        assert_eq!(connections.len(), 2);
+        assert_eq!(
+            segments(&connections[0]),
+            [(2, Side::Caller, 0, &b"one"[..])]
+        );
+        assert_eq!(
+            segments(&connections[1]),
+            [(4, Side::Caller, 0, &b"new"[..])]
+        );
+        // A second FIN of the server does not end the connection.
+        let frames = [&frames[..1], &frames[..2], &[from_client(103, b"two")]].concat();
+        assert_eq!(connection(&frames).segments.len(), 2);
     }
 
     #[test]
@@ -1871,6 +2422,129 @@ mod tests {
         );
     }
 
+    /// Reads a capture with one connection. Returns the packet and the count of the octets that are
+    /// missing at the end of each side.
+    fn missing_ends(packets: &[(&Vec<u8>, usize)]) -> [Option<(u32, u64)>; 2] {
+        let file = pcap_with(PcapHeader::default(), packets);
+        let connections = read_connections(&file[..], PORT).unwrap();
+        assert_eq!(connections.len(), 1);
+        let ends = [
+            connections[0].caller_missing_end,
+            connections[0].called_missing_end,
+        ];
+        ends.map(|end| end.map(|end| (end.packet, end.count)))
+    }
+
+    #[test]
+    fn counts_the_octets_that_are_missing_at_the_end_of_a_side() {
+        let ends = |frames: &[Vec<u8>]| {
+            let packets: Vec<_> = frames.iter().map(|frame| (frame, frame.len())).collect();
+            missing_ends(&packets)
+        };
+        let one = from_client(100, b"one");
+        let fin = |seq, payload: &[u8]| frame(CLIENT, SERVER, seq, "FA", payload);
+        let ack = |ack| with_ack(ack, from_server(500, b""));
+        let start = [syn(), syn_ack(), one.clone()];
+        let with = |more: &[Vec<u8>]| ends(&[&start[..], more].concat());
+
+        // Nothing is missing.
+        assert_eq!(with(&[]), [None, None]);
+        assert_eq!(with(&[ack(103)]), [None, None]);
+        assert_eq!(with(&[fin(103, b""), ack(104)]), [None, None]);
+        assert_eq!(with(&[fin(103, b"two"), ack(107)]), [None, None]);
+        let last = frame(SERVER, CLIENT, 500, "FA", b"");
+        assert_eq!(with(&[fin(103, b""), ack(104), last]), [None, None]);
+        // An acknowledgment that comes before its data.
+        assert_eq!(with(&[ack(106), from_client(103, b"two")]), [None, None]);
+        assert_eq!(ends(&start[..2]), [None, None]);
+
+        // A FIN shows the octets, and then an acknowledgment does.
+        assert_eq!(with(&[fin(136, b"")]), [Some((4, 33)), None]);
+        assert_eq!(with(&[fin(136, b""), ack(137)]), [Some((4, 33)), None]);
+        assert_eq!(with(&[ack(103), ack(109), ack(106)]), [Some((5, 6)), None]);
+        // An acknowledgment also counts a FIN that is not in the capture.
+        assert_eq!(with(&[ack(104)]), [Some((4, 1)), None]);
+        // The acknowledgment of a FIN can come before the FIN.
+        assert_eq!(with(&[ack(128), fin(127, b"")]), [Some((4, 24)), None]);
+        assert_eq!(with(&[ack(104), fin(103, b"")]), [None, None]);
+        assert_eq!(with(&[ack(107), fin(103, b"two")]), [None, None]);
+        assert_eq!(with(&[ack(109), fin(109, b"")]), [Some((4, 6)), None]);
+        // This number is not the one of the FIN, so the count stays.
+        assert_eq!(with(&[ack(109), fin(103, b"")]), [Some((4, 5)), None]);
+        // The other side, which has no segment.
+        let answer = with_ack(520, from_client(103, b""));
+        assert_eq!(with(&[answer]), [None, Some((4, 20))]);
+        // The octets before a segment are in the count of that segment.
+        let later = from_client(110, b"later");
+        assert_eq!(with(&[later.clone(), ack(117)]), [Some((5, 2)), None]);
+        assert_eq!(with(&[later]), [None, None]);
+        // Without a SYN or payload of a side, there is no place to count from.
+        assert_eq!(ends(&[one.clone(), ack(103)]), [None, None]);
+        // With no SYN, an acknowledgment counts also if its sender has no known octet.
+        assert_eq!(ends(&[one, ack(109)]), [Some((2, 6)), None]);
+        let answer = with_ack(520, from_client(100, b""));
+        assert_eq!(ends(&[syn_ack(), answer]), [None, Some((2, 20))]);
+        assert_eq!(
+            ends(&[from_server(500, b"x"), with_ack(501, from_client(100, b""))]),
+            [None, None]
+        );
+    }
+
+    #[test]
+    fn an_acknowledgment_of_an_older_connection_counts_nothing() {
+        // The client starts again and uses the same port. The server still has the old connection,
+        // so its answer to the SYN has an old number. The client sends a RST and then the SYN
+        // again. The RST ends only the old connection.
+        const OLD: u32 = 1_500_000_000;
+        let old_answer = with_ack(OLD, from_server(7_000, b""));
+        let reset = frame(CLIENT, SERVER, OLD, "R", b"");
+        let talk = [
+            syn(),
+            syn_ack(),
+            from_client(100, &tpkt(CR)),
+            with_ack(122, from_server(500, &tpkt(CC))),
+            with_ack(514, frame(CLIENT, SERVER, 122, "FA", b"")),
+            with_ack(123, frame(SERVER, CLIENT, 514, "FA", b"")),
+        ];
+        let start = [syn(), old_answer, reset];
+        // The capture can also lose the RST.
+        for start in [&start[..], &start[..2]] {
+            let frames = [start, &talk].concat();
+            assert_eq!(connection(&frames).caller_missing_end, None);
+            let (errors, text) = decoded(&frames);
+            assert_eq!((errors, text.lines().count()), (0, 2), "{text}");
+            assert!(text.lines().all(|line| line.contains(" COTP C")), "{text}");
+        }
+    }
+
+    #[test]
+    fn counts_the_octets_that_the_capture_cuts_at_the_end_of_a_side() {
+        let one = from_client(100, b"abcdef");
+        let two = from_client(106, b"gh");
+        let fin = frame(CLIENT, SERVER, 108, "FA", b"");
+        for more in [&[][..], &[(&fin, HEADERS_LEN)]] {
+            for (captured, missing) in [
+                ((6, 2), None),
+                ((6, 1), Some((3, 1))),
+                ((6, 0), Some((3, 2))),
+                ((4, 0), Some((3, 4))),
+                ((0, 0), Some((3, 8))),
+                ((0, 2), None),
+            ] {
+                let packets = [
+                    (&syn(), HEADERS_LEN),
+                    (&one, HEADERS_LEN + captured.0),
+                    (&two, HEADERS_LEN + captured.1),
+                ];
+                assert_eq!(
+                    missing_ends(&[&packets[..], more].concat()),
+                    [missing, None],
+                    "{captured:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn counts_more_than_2_gib_that_the_capture_cuts() {
         const LEN: u32 = 65_535 - 40;
@@ -2097,14 +2771,20 @@ mod tests {
     }
 
     #[test]
-    fn skips_a_link_type_that_is_not_ethernet() {
+    fn skips_and_counts_a_link_type_that_is_not_ethernet() {
         let header = PcapHeader {
             datalink: DataLink::RAW,
             ..PcapHeader::default()
         };
         let one = from_client(100, b"one");
-        let file = pcap_with(header, &[(&one, one.len())]);
+        let file = pcap_with(header, &[(&one, one.len()); 3]);
         assert_eq!(read_connections(&file[..], PORT).unwrap(), []);
+        let capture = read_capture(&file[..], PORT).unwrap();
+        assert_eq!(capture.connections, []);
+        assert_eq!(
+            capture.incomplete,
+            ["3 packets have a link type other than Ethernet"]
+        );
 
         let mut writer = PcapNgWriter::new(Vec::new()).unwrap();
         for link in [DataLink::RAW, DataLink::ETHERNET] {
@@ -2118,11 +2798,30 @@ mod tests {
             };
             writer.write_pcapng_block(packet).unwrap();
         }
-        let connections = read_connections(&writer.into_inner()[..], PORT).unwrap();
+        // One packet of each interface.
+        let file = writer.into_inner();
+        let capture = read_capture(&file[..], PORT).unwrap();
+        assert_eq!(
+            capture.incomplete,
+            ["1 packets have a link type other than Ethernet"]
+        );
         // The packet of the first interface has a number too.
         assert_eq!(
-            segments(&connections[0]),
+            segments(&capture.connections[0]),
             [(2, Side::Caller, 0, &b"one"[..])]
+        );
+        assert_eq!(
+            read_connections(&file[..], PORT).unwrap(),
+            capture.connections
+        );
+        // Each reason is in the list.
+        let capture = read_capture(&file[..file.len() - 1], PORT).unwrap();
+        assert_eq!(
+            capture.incomplete,
+            [
+                "the file ends in the middle of a record, after packet 1",
+                "1 packets have a link type other than Ethernet",
+            ]
         );
     }
 
@@ -2148,11 +2847,13 @@ mod tests {
             writer.write_raw_block(&block).unwrap();
         }
         writer.write_pcapng_block(enhanced_packet(&one)).unwrap();
-        let connections = read_connections(&writer.into_inner()[..], PORT).unwrap();
+        let capture = read_capture(&writer.into_inner()[..], PORT).unwrap();
         assert_eq!(
-            segments(&connections[0]),
+            segments(&capture.connections[0]),
             [(4, Side::Caller, 0, &b"one"[..])]
         );
+        // These blocks are not packets, so their link type is not another one.
+        assert_eq!(capture.incomplete, Vec::<String>::new());
     }
 
     #[test]
@@ -2229,6 +2930,104 @@ mod tests {
         assert_eq!(read_connections(cut, PORT).unwrap(), connections(&frames));
     }
 
+    /// Returns the count of packets with payload, and each reason for an incomplete result.
+    fn read_part(input: &[u8]) -> (usize, Vec<String>) {
+        let capture = read_capture(input, PORT).unwrap();
+        let connections = &capture.connections;
+        let count = connections.first().map_or(0, |c| c.segments.len());
+        (count, capture.incomplete)
+    }
+
+    #[test]
+    fn a_cut_file_gives_a_reason_except_at_the_end_of_a_packet() {
+        type Write = fn(&[Vec<u8>]) -> Vec<u8>;
+        let frames = [(100, b"one"), (103, b"two"), (106, b"end")];
+        let frames = frames.map(|(seq, payload)| from_client(seq, payload));
+        let write: [Write; 3] = [
+            pcap,
+            |frames| pcapng(Endianness::Big, frames),
+            |frames| pcapng(Endianness::Little, frames),
+        ];
+        for write in write {
+            let ends = [0, 1, 2, 3].map(|count| write(&frames[..count]).len());
+            let whole = write(&frames);
+            for cut in ends[0]..=whole.len() {
+                let count = ends.iter().filter(|&&end| end <= cut).count() - 1;
+                let reason = "the file ends in the middle of a record, after packet";
+                let reasons = if ends.contains(&cut) {
+                    vec![]
+                } else {
+                    vec![format!("{reason} {count}")]
+                };
+                assert_eq!(read_part(&whole[..cut]), (count, reasons), "{cut}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_gzip_file_gives_a_reason_at_each_octet() {
+        let frames: Vec<_> = (0_u8..40)
+            .map(|i| from_client(100 + u32::from(i), &[i.wrapping_mul(97)]))
+            .collect();
+        let packed = gzip(&pcap(&frames));
+        let mut counts = Vec::new();
+        for cut in 0..packed.len() {
+            // Without the header of the capture file, there is no result.
+            if let Ok(capture) = read_capture(&packed[..cut], PORT) {
+                let reasons = capture.incomplete;
+                assert_eq!(reasons.len(), 1, "{cut}");
+                let reason = "the compressed data is not complete, after packet ";
+                let count = reasons[0].strip_prefix(reason).unwrap();
+                counts.push(count.parse::<usize>().unwrap());
+            }
+        }
+        // The checksum and the length after the last octet of the data have eight octets.
+        assert!(counts.is_sorted());
+        assert!(counts.ends_with(&[40; 8]), "{counts:?}");
+        assert_eq!(read_part(&packed), (40, vec![]));
+    }
+
+    #[test]
+    fn damaged_data_after_the_start_gives_the_packets_before_it() {
+        let frames = [from_client(100, b"one"), from_client(103, b"two")];
+        // The length at the end of the last block is not the one at its start.
+        let mut file = pcapng(Endianness::Big, &frames);
+        let len = file.len();
+        file[len - 1] ^= 4;
+        let (count, reasons) = read_part(&file);
+        assert_eq!((count, reasons.len()), (1, 1));
+        assert!(reasons[0].starts_with("after packet 1: "), "{reasons:?}");
+        assert_eq!(format_error(&file), reasons[0]);
+
+        // The packet has an interface that the file does not describe.
+        let mut file = pcapng(Endianness::Big, &frames);
+        let block = pcapng(Endianness::Big, &frames[..1]).len();
+        file[block + 8 + 3] = 1;
+        let (count, reasons) = read_part(&file);
+        assert_eq!((count, reasons.len()), (1, 1), "{reasons:?}");
+        assert_eq!(format_error(&file), reasons[0]);
+
+        // The checksum of the compressed data.
+        let mut packed = gzip(&pcap(&frames));
+        let len = packed.len();
+        packed[len - 8] ^= 1;
+        let (count, reasons) = read_part(&packed);
+        assert_eq!((count, reasons.len()), (2, 1));
+        assert_eq!(format_error(&packed), reasons[0]);
+
+        // The captured length of the second record of a pcap file is above its limit.
+        let long = vec![0; 9_000_000];
+        let packets = [(&frames[0], frames[0].len()), (&long, long.len())];
+        let file = pcap_with(PcapHeader::default(), &packets);
+        assert_eq!(
+            read_part(&file),
+            (
+                1,
+                vec!["after packet 1: a packet or a block is longer than 8 MB".into()]
+            )
+        );
+    }
+
     #[test]
     fn a_file_that_is_not_a_capture_is_a_format_error() {
         for input in [&b""[..], b"\xA1", b"not a capture file", &[0; 100]] {
@@ -2270,7 +3069,30 @@ mod tests {
                 read_with_limits(&input[..], PORT, limits)
             };
             assert_eq!(read(len).unwrap().len(), 1);
-            assert!(matches!(read(len - 1), Err(CaptureError::Format(_))));
+            assert_eq!(
+                read(len - 1).unwrap_err().to_string(),
+                "cannot decode the capture file: more than 1 GiB of capture data \
+                 (filter the capture by address, and decode each part)"
+            );
+        }
+    }
+
+    #[test]
+    fn a_limit_is_not_a_reason_for_an_incomplete_result() {
+        // The file is longer than the buffer of `pcap-file`, so the reader gets the first packets
+        // before the data passes the limit.
+        let block = vec![0xAB; 60_000];
+        let frames: Vec<_> = (0..200)
+            .map(|i| from_client(100 + i * 60_000, &block))
+            .collect();
+        let file = pcap(&frames);
+        let limits = ReaderLimits {
+            data_len: u64::try_from(file.len()).unwrap() - 1,
+            ..LIMITS
+        };
+        for input in [&file, &gzip(&file)] {
+            assert_eq!(read_part(input), (200, vec![]));
+            assert!(read_flows(&input[..], PORT, limits).is_err());
         }
     }
 
@@ -2282,7 +3104,15 @@ mod tests {
             .collect();
         assert_eq!(connections(&frames).len(), 65_536);
         frames.push(syn());
-        assert!(format_error(&pcap(&frames)).contains("65,536 connections"));
+        let file = pcap(&frames);
+        let error = "more than 65,536 connections \
+                     (filter the capture by address, and decode each part)";
+        assert_eq!(format_error(&file), error);
+        // The limit is not a reason for an incomplete result.
+        assert!(matches!(
+            read_capture(&file[..], PORT),
+            Err(CaptureError::Format(text)) if text == error
+        ));
 
         let read = |connections| {
             let limits = ReaderLimits {
@@ -2292,7 +3122,10 @@ mod tests {
             read_with_limits(&pcap(&frames[..3])[..], PORT, limits)
         };
         assert_eq!(read(3).unwrap().len(), 3);
-        assert!(matches!(read(2), Err(CaptureError::Format(_))));
+        assert_eq!(
+            read(2).unwrap_err().to_string(),
+            format!("cannot decode the capture file: {error}")
+        );
     }
 
     #[test]
@@ -2556,6 +3389,9 @@ mod tests {
             let packets: Vec<_> = [(&syn, HEADERS_LEN)].into_iter().chain(packets).collect();
             let file = pcap_with(PcapHeader::default(), &packets);
             let connections = read_connections(&file[..], PORT).unwrap();
+            let end = packets[1..].iter().filter(|(frame, _)| frame.len() > HEADERS_LEN);
+            // The value of the last octet of each packet is its position.
+            let end = end.map(|(frame, _)| u32::from(*frame.last().unwrap()) + 1).max();
             let mut position = 0;
             for segment in &connections[0].segments {
                 position = segment.missing.saturating_add(position);
@@ -2564,6 +3400,8 @@ mod tests {
                     position = position.saturating_add(1);
                 }
             }
+            let missing = connections[0].caller_missing_end.map_or(0, |end| end.count);
+            prop_assert_eq!(missing.checked_add(position.into()), Some(end.unwrap_or(0).into()));
         }
     }
 }

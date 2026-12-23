@@ -139,18 +139,48 @@ mod helpers {
     pub(crate) fn run_program(args: &[&str]) -> Output {
         program().args(args).output().unwrap()
     }
+
+    /// Runs the program on a capture that it cannot use in full. Returns its output and the text of
+    /// its message after `tase2: `.
+    pub(crate) fn decode_a_part(name: &str, capture: &[u8]) -> (String, String) {
+        let output = run_program(&["decode", &write_capture(name, capture)]);
+        assert_eq!(output.status.code(), Some(2));
+        let [text, message] =
+            [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+        assert_eq!(message.lines().count(), 1);
+        let message = message.strip_prefix("tase2: ").unwrap();
+        (text, message.trim_end().into())
+    }
+
+    /// Returns a pcap file with at most `len` octets of each packet.
+    pub(crate) fn cut_each_packet(capture: &[u8], len: usize) -> Vec<u8> {
+        let (header, mut rest) = capture.split_at_checked(24).unwrap();
+        let mut file = header.to_vec();
+        while let Some((record, packets)) = rest.split_at_checked(16) {
+            let captured = u32::from_le_bytes(record[8..12].try_into().unwrap());
+            let captured = usize::try_from(captured).unwrap();
+            let (packet, next) = packets.split_at_checked(captured).unwrap();
+            let kept = &packet[..captured.min(len)];
+            file.extend(&record[..8]);
+            file.extend(u32::try_from(kept.len()).unwrap().to_le_bytes());
+            file.extend(&record[12..]);
+            file.extend(kept);
+            rest = next;
+        }
+        file
+    }
 }
 
-use std::collections::BTreeSet;
 use std::process::Stdio;
 
 use helpers::{
-    REFERENCE_CAPTURE, program, reference_capture, reference_connection, replay, run_program,
-    split_line, unpacked_capture, write_capture,
+    Counts, REFERENCE_CAPTURE, cut_each_packet, decode_a_part, program, reference_capture,
+    reference_connection, replay, run_program, split_line, unpacked_capture, write_capture,
 };
 use tase2::cli::decode::{DecodeOptions, run};
-use tase2::dialect::Mode;
+use tase2::dialect::{Deviation, Mode};
 use tase2::dissect::Side;
+use tase2::error::{DecodeErrorKind, Layer};
 
 #[test]
 fn the_reference_capture_decodes_in_tolerant_mode() {
@@ -191,6 +221,48 @@ fn the_reference_capture_also_decodes_in_strict_mode() {
     assert_eq!(counts.errors, []);
     assert_eq!(counts.framing_lost, 0);
     assert_eq!(counts, replay(&connection, Mode::Tolerant));
+}
+
+#[test]
+fn the_replay_records_a_deviation_an_error_a_lost_framing_and_a_gap() {
+    let connection = reference_connection();
+    // The TPKT header of the last PDU has its own segment, and the rest of the PDU comes after it.
+    let header = 328;
+    assert_eq!(connection.segments.len(), 330);
+    assert_eq!(connection.segments[header].payload.len(), 4);
+    let packet = connection.segments[header].packet;
+    let errors = |counts: &Counts| -> Vec<_> {
+        let errors = counts.errors.iter();
+        errors
+            .map(|(packet, e)| (*packet, e.kind, e.layer, e.offset))
+            .collect()
+    };
+    let summary = |counts: &Counts| (counts.of("data"), errors(counts), counts.framing_lost);
+
+    // The reserved octet.
+    let mut changed = connection.clone();
+    changed.segments[header].payload[1] = 1;
+    let deviation = Deviation::TpktReservedNonZero;
+    let counts = replay(&changed, Mode::Tolerant);
+    assert_eq!(summary(&counts), (161, vec![], 0));
+    assert_eq!(counts.deviations, [deviation]);
+    let counts = replay(&changed, Mode::Strict);
+    let error = (packet, DecodeErrorKind::Rejected(deviation), Layer::Tpkt, 1);
+    assert_eq!(summary(&counts), (160, vec![error], 0));
+    assert_eq!(counts.deviations, []);
+
+    // The version.
+    let mut changed = connection.clone();
+    changed.segments[header].payload[0] = 4;
+    let error = (packet, DecodeErrorKind::InvalidValue, Layer::Tpkt, 0);
+    let counts = replay(&changed, Mode::Tolerant);
+    assert_eq!(summary(&counts), (160, vec![error], 1));
+
+    // A gap of one octet before the header.
+    let mut changed = connection;
+    changed.segments[header].missing = 1;
+    let counts = replay(&changed, Mode::Tolerant);
+    assert_eq!(summary(&counts), (160, vec![], 1));
 }
 
 #[test]
@@ -259,9 +331,16 @@ fn the_program_decodes_the_reference_capture() {
     let output = run_program(&["decode", REFERENCE_CAPTURE]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stderr, []);
-    let text = String::from_utf8(output.stdout).unwrap();
-    let packets: BTreeSet<u32> = text.lines().map(|line| split_line(line).0).collect();
-    assert!((1..=498).contains(&packets.len()));
+    let mut expected = Vec::new();
+    run(
+        reference_capture(),
+        &DecodeOptions::default(),
+        &mut expected,
+    )
+    .unwrap();
+    let texts = [output.stdout, expected].map(|text| String::from_utf8(text).unwrap());
+    assert_eq!(texts[0], texts[1]);
+    assert_eq!(texts[0].lines().count(), 495);
 }
 
 #[test]
@@ -281,6 +360,82 @@ fn the_exit_code_of_the_program_tells_that_a_line_reports_an_error() {
     let output = run_program(&["decode", "--resync", path]);
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.len() > text.len());
+}
+
+#[test]
+fn the_program_reports_a_capture_that_it_cannot_use_in_full() {
+    let mut capture = unpacked_capture();
+    let (text, message) = decode_a_part("cut", &capture[..capture.len() - 1]);
+    assert_eq!(text.lines().count(), 495);
+    assert_eq!(
+        message,
+        "the output is not complete: the file ends in the middle of a record, after packet 497"
+    );
+
+    // The link type is Linux cooked.
+    capture[20..24].clone_from_slice(&113_u32.to_le_bytes());
+    let (text, message) = decode_a_part("cooked", &capture);
+    assert_eq!(text, "");
+    assert_eq!(
+        message,
+        "the output is not complete: 498 packets have a link type other than Ethernet"
+    );
+}
+
+#[test]
+fn the_program_counts_the_payload_that_a_capture_of_headers_does_not_hold() {
+    let headers = cut_each_packet(&unpacked_capture(), 54);
+    let output = run_program(&["decode", &write_capture("headers", &headers)]);
+    assert_eq!((output.status.code(), output.stderr), (Some(0), vec![]));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = text.lines().map(split_line).collect();
+    assert_eq!(
+        lines,
+        [
+            (452, "GAP 2838 octets are missing at the end of the stream"),
+            (497, "GAP 15223 octets are missing at the end of the stream"),
+        ]
+    );
+}
+
+#[test]
+fn the_program_escapes_an_argument_in_an_error_text() {
+    let cases: [(&[&str], &str); 4] = [
+        (&["decode", "a.pcap", "\u{1b}[31mx"], r"'\u{1b}[31mx'"),
+        (
+            &["decode", "--port", "9\u{1b}[31m", "a.pcap"],
+            r"'9\u{1b}[31m'",
+        ),
+        (&["decode", "a.pcap", "b\nerror: c"], r"'b\nerror: c'"),
+        (&["\u{9b}2J"], r"'\u{9b}2J'"),
+    ];
+    for (args, expected) in cases {
+        let output = run_program(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(output.stdout, []);
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(text.starts_with("error: "), "{text}");
+        assert!(text.contains(expected), "{text}");
+        assert!(text.lines().count() > 1, "{text}");
+        assert!(!text.contains(|c: char| c.is_control() && c != '\n'));
+    }
+}
+
+/// `/dev/full` accepts no octet, and its error is not the one of a closed pipe.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_output_that_is_full_is_an_error() {
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let mut command = program();
+    command.args(["decode", REFERENCE_CAPTURE]).stdout(full);
+    let output = command.stderr(Stdio::piped()).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.starts_with("tase2: cannot write the output: "));
+    assert_eq!(message.lines().count(), 1);
 }
 
 #[test]
@@ -313,7 +468,13 @@ fn the_program_accepts_its_flags() {
     let output = run_program(&["decode", "--port", "103", "--resync", REFERENCE_CAPTURE]);
     assert_eq!((output.status.code(), output.stdout), (Some(0), vec![]));
     assert_eq!(status(&["--help"]), Some(0));
-    assert_eq!(status(&["decode", "--help"]), Some(0));
+    let output = run_program(&["decode", "--help"]);
+    assert_eq!((output.status.code(), output.stderr), (Some(0), vec![]));
+    assert!(
+        output
+            .stdout
+            .starts_with(b"Print the PDUs of a capture file\n")
+    );
     assert_eq!(status(&["decode", "--unknown", REFERENCE_CAPTURE]), Some(2));
     assert_eq!(status(&["decode"]), Some(2));
 }

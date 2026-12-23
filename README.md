@@ -19,7 +19,7 @@ The planned scope is:
 
 ## Decode a capture
 
-The `decode` command reads a pcap or pcapng file. It prints one line for each PDU of each protocol layer, up to the MMS PDU. This example uses the [reference capture](testdata/captures/README.md) of the repository:
+The `decode` command reads a pcap or pcapng file. It prints one line for each PDU from COTP to MMS. The presentation PDU of a data transfer has no line of its own. This example uses the [reference capture](testdata/captures/README.md) of the repository:
 
 ```bash
 cargo run -p tase2 --features cli -- decode testdata/captures/wireshark-wiki/mms.pcap.gz
@@ -38,6 +38,8 @@ These are the first lines of the output:
 ```
 
 The example shows the documentation addresses `192.0.2.1` and `192.0.2.2` in place of the two addresses of the capture.
+
+The command uses only packets with the link type Ethernet. If it cannot use the full capture, it prints the lines of the part that it can use. It then writes a message to the standard error stream, and the exit code is 2. A file that is cut exactly between two packets has no sign of the cut, so the command does not report it.
 
 To see the flags and the exit codes, add `--help` after `decode`.
 

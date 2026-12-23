@@ -2,16 +2,17 @@
 
 //! The `decode` command, which prints the PDUs of a capture file.
 //!
-//! [`run`] writes one line for each PDU of each protocol layer, up to the MMS PDU. The capture is
-//! not trusted, and the output can go to a terminal. A line therefore never holds an octet of a PDU
-//! as text: it has only fixed words, numbers, addresses, and octets in hexadecimal.
+//! [`run`] writes one line for each PDU from COTP to MMS, except the presentation PDU of a data
+//! transfer. The capture is not trusted, and the output can go to a terminal. A line therefore
+//! never holds an octet of a PDU as text: it has only fixed words, numbers, addresses, and octets
+//! in hexadecimal.
 
 use std::cell::RefCell;
 use std::fmt::{self, Display, Formatter};
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 
-use super::capture::{CaptureError, Connection, Segment, read_connections};
+use super::capture::{Capture, CaptureError, Connection, MissingEnd, Segment, read_capture};
 use crate::acse::{self, AeQualifier, ApTitle, Apdu, External};
 use crate::cotp::{Connect, Tpdu, TpduSize};
 use crate::dialect::{Deviation, DeviationSink, Mode};
@@ -51,8 +52,8 @@ impl Default for DecodeOptions {
     }
 }
 
-/// Decodes a capture file, and writes one line to `out` for each PDU of each layer. Returns the
-/// count of the `ERROR` and `LOST` lines.
+/// Decodes a capture file, and writes one line to `out` for each PDU from COTP to MMS, except the
+/// presentation PDU of a data transfer. Returns the count of the `ERROR` and `LOST` lines.
 ///
 /// Each line starts with the number of the packet, its source, and its destination. A PDU in more
 /// than one packet has the number of the packet with its last octet. The text after that is a layer
@@ -60,25 +61,47 @@ impl Default for DecodeOptions {
 ///
 /// - `NOTE`: a deviation that the tolerant mode accepts. It comes before the line of its PDU.
 /// - `ERROR`: a PDU that does not decode.
-/// - `GAP`: octets that the capture does not hold.
+/// - `GAP`: octets that the capture does not hold. The PDU at the gap is lost. The next complete
+///   TSDU of the side can be lost too, with no error: it then has only its `COTP DT` lines.
 /// - `LOST`: the start of the next frame of this side is not known, so its later octets are not
-///   decoded. Or the capture does not hold the start of the connection, so the connection is not
-///   decoded. With [`DecodeOptions::resync`], only a side with no place for a guess has that line,
-///   after the other lines of the connection.
-/// - `RESYNC`: the start of a guess, which only [`DecodeOptions::resync`] permits.
+///   decoded. With [`DecodeOptions::resync`], that ends at the next `RESYNC` line of the side. Or
+///   the capture does not hold the start of the connection, so the connection is not decoded. With
+///   [`DecodeOptions::resync`], only a side with no place for a guess has that line, after the
+///   other lines of the connection.
+/// - `RESYNC`: the start of a guess, which only [`DecodeOptions::resync`] permits. The next
+///   complete TSDU of the side can be lost, as after a `GAP` line.
+/// - `PARTIAL`: the octets of a frame or a TSDU that is not complete at the end of a side.
 ///
-/// The connections come one after the other, in the order of [`read_connections`].
+/// A `GAP` line can also report octets that are missing after the last segment of a side. It then
+/// comes at the end of the connection, and its packet is [`MissingEnd::packet`]. A capture that
+/// lost only the FIN of a side can give such a line with a count of 1, see [`MissingEnd::count`].
+///
+/// A `NOTE`, a `GAP`, a `RESYNC`, and a `PARTIAL` line are not errors, and the result does not
+/// count them.
+///
+/// The connections come one after the other, in the order of
+/// [`read_connections`](super::capture::read_connections).
 ///
 /// # Errors
 ///
-/// - Each error of [`read_connections`]. The function then writes nothing.
+/// - Each error of [`read_connections`](super::capture::read_connections), except the one for
+///   damage after the start of the file. The function then writes nothing.
 /// - [`CaptureError::Output`] for the first error of `out`. The function then stops.
+/// - [`CaptureError::Incomplete`] if the function could not use the full capture, and `out` gave no
+///   error. The function first writes the lines of the part that it could use. The reasons are a
+///   file that ends in the middle of a record, a record that is not valid, and packets with a link
+///   type other than Ethernet.
+///
+/// A file that is cut exactly between two packets has no sign of the cut, so it gives no error.
 pub fn run(
     input: impl Read,
     options: &DecodeOptions,
     out: &mut dyn Write,
 ) -> Result<u32, CaptureError> {
-    let connections = read_connections(input, options.port)?;
+    let Capture {
+        connections,
+        incomplete,
+    } = read_capture(input, options.port)?;
     let printer = RefCell::new(Printer {
         out,
         result: Ok(()),
@@ -86,6 +109,9 @@ pub fn run(
     });
     for connection in &connections {
         decode_connection(connection, *options, &printer);
+        if printer.borrow().result.is_err() {
+            break;
+        }
     }
     let Printer {
         out,
@@ -95,7 +121,11 @@ pub fn run(
     result
         .and_then(|()| out.flush())
         .map_err(CaptureError::Output)?;
-    Ok(errors)
+    if incomplete.is_empty() {
+        Ok(errors)
+    } else {
+        Err(CaptureError::Incomplete(incomplete.join(", and ")))
+    }
 }
 
 /// Writes the lines. The events and the deviations of the dissector share it.
@@ -107,7 +137,7 @@ struct Printer<'o> {
     errors: u32,
 }
 
-/// The start of each line that one segment gives.
+/// The start of a line: the packet, and the ends in the direction of its side.
 #[derive(Clone, Copy)]
 struct Line<'p, 'o> {
     printer: &'p RefCell<Printer<'o>>,
@@ -117,14 +147,19 @@ struct Line<'p, 'o> {
 }
 
 impl<'p, 'o> Line<'p, 'o> {
-    fn new(printer: &'p RefCell<Printer<'o>>, connection: &Connection, segment: &Segment) -> Self {
-        let (source, destination) = match segment.side {
+    fn new(
+        printer: &'p RefCell<Printer<'o>>,
+        connection: &Connection,
+        side: Side,
+        packet: u32,
+    ) -> Self {
+        let (source, destination) = match side {
             Side::Caller => (connection.caller, connection.called),
             Side::Called => (connection.called, connection.caller),
         };
         Self {
             printer,
-            packet: segment.packet,
+            packet,
             source,
             destination,
         }
@@ -182,16 +217,35 @@ fn decode_connection(
     options: DecodeOptions,
     printer: &RefCell<Printer<'_>>,
 ) {
-    if !connection.starts_at_syn && !options.resync {
-        // With no segment, there is nothing to decode, so nothing is lost.
-        if let Some(segment) = connection.segments.first() {
-            Line::new(printer, connection, segment).print_lost(NO_START, options.resync);
-        }
-        return;
+    if connection.starts_at_syn || options.resync {
+        decode_segments(connection, options, printer);
+    } else if let Some(segment) = connection.segments.first() {
+        // With no segment, there is no octet that the command could decode.
+        let line = Line::new(printer, connection, segment.side, segment.packet);
+        line.print_lost(NO_START, options.resync);
     }
+    // The dissector does not get this gap: no octet follows it, so it cannot hide a later frame.
+    for (side, missing) in [
+        (Side::Caller, connection.caller_missing_end),
+        (Side::Called, connection.called_missing_end),
+    ] {
+        if let Some(MissingEnd { packet, count }) = missing {
+            Line::new(printer, connection, side, packet).print(format_args!(
+                "GAP {count} octets are missing at the end of the stream"
+            ));
+        }
+    }
+}
+
+fn decode_segments(
+    connection: &Connection,
+    options: DecodeOptions,
+    printer: &RefCell<Printer<'_>>,
+) {
     let mut decoder = Decoder::new(connection, options);
     for segment in &connection.segments {
-        decoder.decode(segment, Line::new(printer, connection, segment));
+        let line = Line::new(printer, connection, segment.side, segment.packet);
+        decoder.decode(segment, line);
         if printer.borrow().result.is_err() {
             return;
         }
@@ -201,10 +255,16 @@ fn decode_connection(
         (Side::Called, decoder.called),
     ] {
         let last = connection.segments.iter().rfind(|s| s.side == side);
-        if let Some(segment) = last
-            && framing == Framing::Unknown
-        {
-            Line::new(printer, connection, segment).print_lost(NO_START, options.resync);
+        let Some(segment) = last else {
+            continue;
+        };
+        let line = Line::new(printer, connection, side, segment.packet);
+        if framing == Framing::Unknown {
+            line.print_lost(NO_START, options.resync);
+        } else if let Some(count) = decoder.dissector.partial_len(side) {
+            line.print(format_args!(
+                "PARTIAL {count} octets of a frame that is not complete"
+            ));
         }
     }
 }
@@ -240,7 +300,8 @@ impl Decoder {
         };
         if missing > 0 {
             line.print(format_args!(
-                "GAP {missing} octets are missing in the stream"
+                "GAP {missing} octets are missing in the stream: the PDU at the gap is lost, and \
+                 the next one of this side can be lost too"
             ));
             self.dissector.gap(side, missing.into());
         }
@@ -268,10 +329,13 @@ impl Decoder {
             }
         }
         if *framing == Framing::Known && self.dissector.framing_lost(side) {
-            line.print_lost(
-                "the framing of this side is lost, and its later octets are not decoded",
-                self.resync,
-            );
+            let reason = if self.resync {
+                "the framing of this side is lost, and its octets up to the next RESYNC line are \
+                 not decoded"
+            } else {
+                "the framing of this side is lost, and its later octets are not decoded"
+            };
+            line.print_lost(reason, self.resync);
             *framing = Framing::Lost;
         }
     }
@@ -527,19 +591,38 @@ mod tests {
     const CALLER: ([u8; 4], u16) = ([192, 0, 2, 1], 50_000);
     const CALLED: ([u8; 4], u16) = ([192, 0, 2, 2], 102);
 
+    fn address(end: ([u8; 4], u16)) -> SocketAddr {
+        end.into()
+    }
+
     /// The sequence that clears a terminal.
     const ESCAPE: &[u8] = &[0x1B, 0x5B, 0x32, 0x4A];
 
     const START_LOST: &str = "LOST the capture does not hold the start of this connection";
     const START_LOST_HINT: &str = "LOST the capture does not hold the start of this connection \
                                    (use --resync to continue with a guess)";
-    const FRAMING_LOST: &str = "LOST the framing of this side is lost, and its later octets are \
-                                not decoded";
+    const FRAMING_LOST: &str = "LOST the framing of this side is lost, and its octets up to the \
+                                next RESYNC line are not decoded";
     const FRAMING_LOST_HINT: &str = "LOST the framing of this side is lost, and its later octets \
                                      are not decoded (use --resync to continue with a guess)";
     const RESYNC: &str = "RESYNC a guess: this segment starts with a TPKT header";
     const ASSUMED: &str = "NOTE presentation at offset 0: presentation context 3 has no \
                            negotiated meaning, so the usual one is assumed";
+
+    const PARTIAL_3: &str = "PARTIAL 3 octets of a frame that is not complete";
+
+    /// The line for a gap in front of a segment.
+    fn gap(count: usize) -> String {
+        format!(
+            "GAP {count} octets are missing in the stream: the PDU at the gap is lost, and the \
+             next one of this side can be lost too"
+        )
+    }
+
+    /// The line for a gap after the last segment of a side.
+    fn gap_at_the_end(count: usize) -> String {
+        format!("GAP {count} octets are missing at the end of the stream")
+    }
 
     // The lines of the frame `dt(DATA)`.
     const DT: &str = "COTP DT eot=1 len=21";
@@ -600,15 +683,21 @@ mod tests {
         }
 
         fn file(&self) -> Vec<u8> {
+            self.file_with_cut(0)
+        }
+
+        /// Returns a file that does not hold the last `cut` octets of the last packet.
+        fn file_with_cut(&self, cut: usize) -> Vec<u8> {
             let mut writer = PcapWriter::new(Vec::new()).unwrap();
-            for packet in &self.packets {
-                let len = u32::try_from(packet.len()).unwrap();
+            for (packet, left) in self.packets.iter().zip((0..self.packets.len()).rev()) {
+                let cut = if left == 0 { cut } else { 0 };
+                let captured = packet.len().checked_sub(cut).unwrap();
                 let packet = RawPcapPacket {
                     ts_sec: 0,
                     ts_frac: 0,
-                    incl_len: len,
-                    orig_len: len,
-                    data: packet.into(),
+                    incl_len: u32::try_from(captured).unwrap(),
+                    orig_len: u32::try_from(packet.len()).unwrap(),
+                    data: packet[..captured].into(),
                 };
                 writer.write_raw_packet(&packet).unwrap();
             }
@@ -786,7 +875,7 @@ mod tests {
             (
                 0,
                 lines(&[
-                    ("4 caller", &["GAP 8 octets are missing in the stream"]),
+                    ("4 caller", &[&gap(8)]),
                     ("5 caller", &[DT, SES_DATA, ASSUMED, MMS]),
                 ])
             )
@@ -816,10 +905,7 @@ mod tests {
                         &["COTP CR src-ref=0xb001 dst-ref=0x0000 tpdu-size=1024 \
                            calling-tsel=0001 called-tsel=0002"]
                     ),
-                    (
-                        "4 called",
-                        &["GAP 8 octets are missing in the stream", FRAMING_LOST_HINT]
-                    ),
+                    ("4 called", &[&gap(8), FRAMING_LOST_HINT]),
                 ])
             )
         );
@@ -833,11 +919,11 @@ mod tests {
             .lose(Side::Caller, data.len())
             .send(Side::Caller, &data)
             .send(Side::Caller, &data);
-        let gap = "GAP 28 octets are missing in the stream";
+        let gap = gap(28);
         let first: (&str, &[&str]) = ("3 caller", &[DT, SES_DATA, ASSUMED, MMS]);
         assert_eq!(
             talk.decode(tolerant()),
-            (1, lines(&[first, ("4 caller", &[gap, FRAMING_LOST_HINT])]))
+            (1, lines(&[first, ("4 caller", &[&gap, FRAMING_LOST_HINT])]))
         );
         // After the guess, the dissector drops the TPDUs up to the next EOT mark.
         assert_eq!(
@@ -846,7 +932,7 @@ mod tests {
                 0,
                 lines(&[
                     first,
-                    ("4 caller", &[gap, RESYNC, DT]),
+                    ("4 caller", &[&gap, RESYNC, DT]),
                     ("5 caller", &[DT, SES_DATA, MMS]),
                 ])
             )
@@ -877,15 +963,9 @@ mod tests {
                 2,
                 lines(&[
                     ("3 caller", &[DT, SES_DATA, ASSUMED, MMS]),
-                    (
-                        "4 caller",
-                        &["GAP 1 octets are missing in the stream", FRAMING_LOST]
-                    ),
+                    ("4 caller", &[&gap(1), FRAMING_LOST]),
                     ("9 caller", &[RESYNC, "COTP DT eot=1 len=0"]),
-                    (
-                        "10 caller",
-                        &["GAP 2 octets are missing in the stream", FRAMING_LOST]
-                    ),
+                    ("10 caller", &[&gap(2), FRAMING_LOST]),
                 ])
             )
         );
@@ -973,6 +1053,140 @@ mod tests {
         let mut capture = Capture::default();
         capture.add((CALLER, CALLED), 99, true, None, &[]);
         assert_eq!(decode(&capture.file(), tolerant()), (0, vec![]));
+    }
+
+    #[test]
+    fn a_frame_or_a_tsdu_that_is_not_complete_gives_a_line() {
+        let data = dt(DATA);
+        let part = |payload: &[u8]| {
+            encoded(|w| {
+                w.prepend(payload)?;
+                cotp::wrap_data(w, false)?;
+                tpkt::wrap(w)
+            })
+        };
+        let partial = |count| format!("PARTIAL {count} octets of a frame that is not complete");
+        let dt_5 = "COTP DT eot=0 len=5";
+        let cases = [
+            // The part of a TPKT header, and the part of a payload.
+            (data[..3].to_vec(), vec![partial(3)]),
+            (data[..20].to_vec(), vec![partial(20)]),
+            // A TSDU with no EOT mark, then with a part of the next frame too.
+            (part(&[0; 5]), vec![dt_5.into(), partial(5)]),
+            (
+                [part(&[0; 5]), data[..3].to_vec()].concat(),
+                vec![dt_5.into(), partial(8)],
+            ),
+            (part(&[]), vec!["COTP DT eot=0 len=0".into(), partial(0)]),
+        ];
+        for (payload, expected) in cases {
+            let talk = Talk::new().send(Side::Called, &payload);
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|text| format!("3 called {text}"))
+                .collect();
+            assert_eq!(talk.decode(tolerant()), (0, expected));
+        }
+        // Each side has its own line, after the other lines and with its last packet.
+        let talk = Talk::new()
+            .send(Side::Called, &data[..2])
+            .send(Side::Caller, &data[..3])
+            .send(Side::Called, &data[2..3])
+            .send(Side::Caller, &[]);
+        assert_eq!(
+            talk.decode(tolerant()),
+            (
+                0,
+                lines(&[("4 caller", &[PARTIAL_3]), ("5 called", &[PARTIAL_3])])
+            )
+        );
+    }
+
+    #[test]
+    fn a_side_that_drops_its_frame_gives_no_line_for_a_partial_frame() {
+        let mut data = dt(DATA);
+        let complete = Talk::new().send(Side::Caller, &data);
+        assert_eq!(complete.decode(tolerant()).1.len(), 4);
+        // The strict mode rejects the header, and the rest of the frame does not arrive.
+        data[1] = 1;
+        let talk = Talk::new().send(Side::Caller, &data[..10]);
+        let (errors, lines) = talk.decode(strict());
+        assert_eq!((errors, lines.len()), (1, 1));
+        // The side has lost its framing.
+        let talk = Talk::new().send(Side::Caller, &[4, 0, 0, 7, 2]);
+        let (errors, lines) = talk.decode(tolerant());
+        assert_eq!((errors, lines.len()), (2, 2));
+    }
+
+    #[test]
+    fn a_cut_at_the_end_of_a_side_gives_a_gap_line_after_the_other_lines() {
+        let frame = dt(&[0; 119]);
+        assert_eq!(frame.len(), 126);
+        let partial = "PARTIAL 10 octets of a frame that is not complete";
+        let file = Talk::new()
+            .send(Side::Caller, &frame)
+            .capture
+            .file_with_cut(116);
+        for options in [tolerant(), resync()] {
+            assert_eq!(
+                decode(&file, options),
+                (0, lines(&[("3 caller", &[partial, &gap_at_the_end(116)])]))
+            );
+        }
+
+        // The capture does not hold the start of this connection.
+        let capture = Talk::without_syn().send(Side::Called, &frame).capture;
+        // With no SYN, the side that sends the first payload is the caller.
+        let line = |text| format!("1 {} > {} {text}", address(CALLED), address(CALLER));
+        for (file, expected) in [
+            (
+                capture.file_with_cut(116),
+                vec![line(START_LOST_HINT), line(&gap_at_the_end(116))],
+            ),
+            (capture.file_with_cut(126), vec![line(&gap_at_the_end(126))]),
+        ] {
+            let mut out = Vec::new();
+            let errors = run(&file[..], &tolerant(), &mut out).unwrap();
+            assert_eq!(errors, u32::try_from(expected.len()).unwrap() - 1);
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn a_capture_that_is_not_complete_gives_its_lines_and_an_error() {
+        let file = Talk::new()
+            .send(Side::Caller, &dt(DATA))
+            .send(Side::Called, &frame(CC))
+            .capture
+            .file();
+        let cut = &file[..file.len() - 1];
+        let mut out = Vec::new();
+        let error = run(cut, &tolerant(), &mut out).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the output is not complete: the file ends in the middle of a record, after packet 3"
+        );
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 4);
+        // An error of the output is the first one.
+        let mut pipe = ClosedPipe {
+            is_buffered: true,
+            writes: 0,
+        };
+        let result = run(cut, &tolerant(), &mut pipe);
+        assert!(matches!(result, Err(CaptureError::Output(_))));
+
+        // The link type of the file is Linux cooked, and the file is cut too.
+        let mut cooked = cut.to_vec();
+        cooked[20..24].clone_from_slice(&113_u32.to_be_bytes());
+        let mut out = Vec::new();
+        let error = run(&cooked[..], &tolerant(), &mut out).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the output is not complete: the file ends in the middle of a record, after packet 3, \
+             and 3 packets have a link type other than Ethernet"
+        );
+        assert_eq!(out, []);
     }
 
     #[test]

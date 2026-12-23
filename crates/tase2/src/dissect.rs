@@ -3,7 +3,8 @@
 //! The dissector, which joins the layers of one TCP connection, up to the MMS PDUs.
 //!
 //! A [`Dissector`] takes the octets that each side of the connection sends, in order. It gives an
-//! [`Event`] for each PDU of each layer. It does not decode the MMS PDUs.
+//! [`Event`] for each PDU from COTP to MMS, except the presentation PDU of a data transfer. It does
+//! not decode the MMS PDUs.
 //!
 //! ```
 //! use tase2::ber::Writer;
@@ -77,6 +78,13 @@
 //! a part of a TSDU, the dissector drops the full TSDU. A TPKT header that does not show where the
 //! next frame starts is different: the side then loses its framing. See
 //! [`Dissector::framing_lost`].
+//!
+//! To find the end of a dropped TSDU, the dissector uses the EOT mark of the dropped frame. It
+//! cannot use the mark if the call with the error, or the octets before a gap, end before the mark.
+//! The same applies to a data TPDU with a wrong header. The dissector then also drops the TPDUs up
+//! to and including the next EOT mark. One complete TSDU can thus be lost with no error: it gives
+//! only the [`Event::Tpdu`] of each of its TPDUs. This is on purpose, so that the end of a dropped
+//! TSDU never comes out as a full one.
 //!
 //! # From a TSDU to events
 //!
@@ -259,7 +267,8 @@ impl Dissector {
     ///
     /// An error drops the frame that caused it, also the part of the frame that arrives in later
     /// calls. The events that `each` got before the error stay valid: an error of one layer comes
-    /// after the events of the layers below it.
+    /// after the events of the layers below it. The next complete TSDU of the side can be lost too,
+    /// with no error of its own. See the [module documentation](self#errors-and-gaps).
     ///
     /// The errors are the ones of the decoder of each layer and of [`Reassembler::push`]. The
     /// offset is the position in the input of that decoder. The dissector adds these errors, with
@@ -300,6 +309,11 @@ impl Dissector {
     /// frame that is in progress, or at its end, the dissector drops that frame and continues with
     /// the next one. In each other case, it cannot know where the next frame starts, and the side
     /// loses its framing. This includes a gap at the start of a frame and a gap in a TPKT header.
+    ///
+    /// The octets before the gap can end before the type of the TPDU, or before the EOT mark of a
+    /// data TPDU. The next octets can then be in the middle of a TSDU. The dissector therefore
+    /// gives only the [`Event::Tpdu`] for each data TPDU up to and including the next one with the
+    /// EOT mark. The cost is that one complete TSDU can be lost, with no error.
     ///
     /// For the caller, a gap that can hide data also ends the use of the identifiers that a CP gave
     /// to the presentation contexts.
@@ -345,6 +359,23 @@ impl Dissector {
     #[must_use]
     pub const fn framing_lost(&self, side: Side) -> bool {
         self.stream(side).is_lost
+    }
+
+    /// Returns the count of octets that the dissector holds for one side: the octets of a frame
+    /// that is not complete, plus the payload of the TPDUs of a TSDU that is not complete. It is
+    /// `None` if there is no such frame and no such TSDU.
+    ///
+    /// The dissector does not hold the octets of a frame or a TSDU that it drops after an error or
+    /// a gap.
+    #[cfg(feature = "cli")]
+    pub(crate) fn partial_len(&self, side: Side) -> Option<usize> {
+        let stream = self.stream(side);
+        let frame = Some(stream.partial.len()).filter(|&len| len > 0);
+        let tsdu = stream.tsdus.reassembler.partial_len();
+        match (frame, tsdu) {
+            (Some(frame), Some(tsdu)) => Some(frame.saturating_add(tsdu)),
+            _ => frame.or(tsdu),
+        }
     }
 
     const fn stream(&self, side: Side) -> &Stream {

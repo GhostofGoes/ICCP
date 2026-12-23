@@ -1486,10 +1486,18 @@ The code differs from the task text above in the points of this table. The task 
 | 13 | A connection ends at a RST or at a FIN of both sides | Two connections between the same endpoints otherwise come out as one |
 | 13 | An acknowledgment of the other side shows that octets are lost, and the segments that wait for them come out | One lost packet otherwise moves each later segment of its side to the end of the capture |
 | 13 | The reader has limits, for example 1 GiB of capture data and 65,536 connections | The file is not trusted, so the memory of the reader needs a bound |
+| 13 | The errors for these two limits tell the user to filter the capture by address. The text of a format error starts with `cannot decode the capture file` | A capture over a limit can be a valid file |
+| 13 | A RST ends a connection only if its sequence number is at most 1 MiB after the next octet of its side, and not before it. A RST of a side with no known octet always ends it | One injected RST otherwise hides the rest of a connection |
+| 13 | `Connection` has the fields `caller_missing_end` and `called_missing_end`, for octets that are missing after the last segment of a side. The `decode` command writes a `GAP` line for each one | A capture that cuts its last packets otherwise looks complete |
+| 13 and 14 | For a cut file, a damaged record, or packets with another link type, `run` first writes the lines that it can. It then returns the new error `CaptureError::Incomplete`, and the exit code is 2 | The output of a part must not look like the output of the full capture |
 | 14 | The table of MMS names in the task has four wrong octets. The correct ones are `85` (cancel request), `86` (cancel response), `8B` (conclude request), and `8C` (conclude response) | These four PDUs are primitive, as note 02, section 2.1, shows |
 | 14 | `DecodeOptions` has the field `resync`, and the program has the flag `--resync` | A lost TCP segment often holds full frames, and a person needs a way to continue with a marked guess |
 | 14 | The `GAP` line has the count of missing octets. The lines `LOST` and `RESYNC` are new, and the result of `run` also counts the `LOST` lines | A person must see where the decoding stops and where a guess starts |
 | 14 | `CaptureError` has a third variant, `Output` | An error of the output is not an error of the capture file |
+| 14 | A `GAP` line before a segment also says that the next PDU of the side can be lost | The dissector cannot know the end of a dropped TSDU |
+| 14 | The line `PARTIAL` reports a frame or a TSDU that is not complete at the end of a side | A capture that ends in the middle of a PDU otherwise looks complete |
+| 14 | The `LOST` line of a side with no framing has another text with `--resync` | A later `RESYNC` line can follow it |
+| 14 | An error of the arguments shows each control character of an argument in its escaped form | The name of a file can have an escape sequence |
 | 15 | The `dissect` target reads a third octet, which selects one gap | The fuzzing then also covers `gap` |
 | 15 | `dissect` has a second seed, which starts at the CONNECT | The chunks of the first seed do not agree with its frames, so that seed reaches only the CR and the CC |
 | 15 | `make fuzz` also gives `-timeout=10` | A decoder that hangs then counts as a crash |

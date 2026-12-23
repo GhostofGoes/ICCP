@@ -664,6 +664,16 @@ impl Reassembler {
         matches!(self.state, State::Idle)
     }
 
+    /// Returns the count of octets of the TSDU in progress, which can be zero. It is `None` if the
+    /// next TPDU starts a new TSDU, and also in the discard state.
+    #[cfg(feature = "cli")]
+    pub(crate) const fn partial_len(&self) -> Option<usize> {
+        match self.state {
+            State::Joining { .. } => Some(self.buffer.len()),
+            State::Idle | State::Discarding => None,
+        }
+    }
+
     /// Drops the TPDUs of a TSDU that is not complete, and ends the discard state. The buffer keeps
     /// its capacity.
     ///
