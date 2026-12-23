@@ -26,8 +26,8 @@ impl Length {
     /// Decodes the length at the start of the input.
     ///
     /// Returns the length and the count of octets that it used. BER permits a definite length that
-    /// is not in its shortest form, so the decoder accepts it. The length can be larger than the
-    /// rest of the input.
+    /// is not in its shortest form, so the decoder accepts it. The limit is four octets after the
+    /// first one, although BER permits more. The length can be larger than the rest of the input.
     ///
     /// # Errors
     ///

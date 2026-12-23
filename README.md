@@ -3,7 +3,7 @@
 `tase2` is an open-source Rust implementation of ICCP, the Inter-Control Center Communications Protocol (IEC 60870-6, also known as TASE.2). Electric utilities use this protocol to exchange real-time data between control centers.
 
 > [!NOTE]
-> This project is in the design phase. It has no working code yet.
+> [Milestone 1 of 7](docs/plans/README.md) is complete. The crate decodes and encodes the layers below MMS: TPKT, COTP, ISO Session, ISO Presentation, and ACSE. The `decode` command prints the PDUs of a capture file. The project has no MMS decoding, no association, and no network I/O yet.
 
 ## Goals
 
@@ -41,9 +41,20 @@ The example shows the documentation addresses `192.0.2.1` and `192.0.2.2` in pla
 
 To see the flags and the exit codes, add `--help` after `decode`.
 
+## Crate features
+
+The `tase2` crate has one feature, and it is off by default:
+
+| Feature | Content |
+|---|---|
+| No feature | The BER codec, the five layers below MMS, and the dissector that joins them. This part is `no_std` and needs `alloc` |
+| `cli` | The program `tase2` with the command `decode`. This part uses the standard library |
+
+The minimum Rust version is 1.100. It rises only in a minor release. The protocol crate forbids `unsafe` code.
+
 ## Documentation
 
-The documentation is in [`docs/`](docs/). [`docs/design.md`](docs/design.md) describes the design, [`docs/decisions.md`](docs/decisions.md) records the decisions behind it, and [`docs/research/`](docs/research/) holds the research with its sources.
+The documentation is in [`docs/`](docs/). [`docs/design.md`](docs/design.md) describes the design, [`docs/decisions.md`](docs/decisions.md) records the decisions behind it, and [`docs/research/`](docs/research/) holds the research with its sources. [`docs/evidence.md`](docs/evidence.md) gives the status and the sources of each wire fact.
 
 ## Contributing
 

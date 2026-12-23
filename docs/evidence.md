@@ -1,0 +1,147 @@
+# Evidence register
+
+This register holds the wire facts that the project implements, with a status and the sources for each one (decision Q1). The section [Evidence](design.md#evidence) of the design defines it. The register has the facts of [milestone 1](plans/milestone-1-codec-and-lower-layers.md): the BER codec, the five layers below MMS, and the dissector.
+
+## Statuses
+
+| Status | Meaning |
+|---|---|
+| `Confirmed` | A capture of a real product shows the fact, or two independent sources agree |
+| `Unverified` | One source supports the fact |
+| `Conflicting` | Sources disagree |
+| `From a draft` | A 1996 draft of the standard supports the fact, and no other source does. The published text can differ |
+
+## How to read the tables
+
+- The status is about the fact in the row, and not about the rule of a decoder.
+- The column Sources lists each source of the fact in the research notes, with the clause of a standard.
+- The text of a standard counts as one source. A fact that only a standard supports is therefore `Unverified`.
+- "The reference capture" is the [public capture](../testdata/captures/README.md) of a real product in `testdata/captures/`.
+- "The Axon capture" is a CONNECT that an ICCP server of Axon received. Its octets are in [note 16][n16], "A complete CONNECT sent to an Axon server". The product that sent it is not known.
+- In this register, a "local reference" is a capture of a real product that does not enter the repository (decision Z1). No test can show a fact from it.
+- A note is a file in [`research/`](research/).
+- The column Code names the module, and the `Deviation` variant or a test that covers the fact.
+
+## Deviations
+
+Each variant of [`Deviation`](../crates/tase2/src/dialect.rs) has a row in the tables. The strict mode rejects a deviation. The tolerant mode accepts it and reports it.
+
+- The reference capture has no deviation. The test `the_reference_capture_also_decodes_in_strict_mode` shows that.
+- The sources show peers with one deviation, `CotpTpduSizeNotClass0`. libiec61850 uses a TPDU size of 8,192 octets by default, and one product offers that size.
+- `SessionUserDataOver512` is a derived case, and it is about parameter 193 only. An association request with a certificate can be that long, but no source shows a peer that sends it in this parameter.
+- `PresentationContextAssumed` is not about a peer. It reports that the dissector has no negotiated identifiers for the presentation contexts.
+- No source shows a peer with one of the other deviations. The tolerant mode accepts them as a precaution.
+
+## BER
+
+| Fact | Status | Sources | Code |
+|---|---|---|---|
+| A constructed element can have an indefinite length | `Confirmed` | ITU-T X.690 (02/2021), 8.1.3.2. One project reports it from a real peer: [note 01][n01], section 6 | `ber`, test `reads_definite_and_indefinite_content` |
+| A definite length can have more octets than its shortest form | `Unverified` | ITU-T X.690 (02/2021), 8.1.3.5 | `ber`, test `decodes_each_length_form` |
+| A peer can send an integer that is not in its shortest form, which X.690 does not permit | `Unverified` | One project reports it from a real peer: [note 01][n01], section 6. The rule is ITU-T X.690 (02/2021), 8.3.2 | `ber`, test `accepts_an_integer_that_is_not_minimal` |
+| Each octet other than zero is the boolean value true | `Confirmed` | ITU-T X.690 (02/2021), 8.2.2. One project reports it from a real peer: [note 01][n01], section 6 | `ber`, test `decodes_booleans` |
+
+## TPKT
+
+| Fact | Status | Sources | Code |
+|---|---|---|---|
+| The version of a TPKT is 3, and its length includes the header of four octets | `Confirmed` | The reference capture and the Axon capture. RFC 1006, section 6, and RFC 2126, section 4.3 | `tpkt`, test `decodes_a_frame_and_reports_the_rest` |
+| A real product sends the value zero in the reserved octet | `Confirmed` | The reference capture and the Axon capture. RFC 2126, section 4.3, gives the value zero, and section 6.10 tells a receiver to ignore the octet. RFC 1006 gives no value | `tpkt`, `TpktReservedNonZero` |
+
+For the reserved octet, the strict mode is stricter than the rule for a receiver in RFC 2126, section 6.10.
+
+## COTP
+
+| Fact | Status | Sources | Code |
+|---|---|---|---|
+| A real product negotiates a TPDU size of 1024 octets | `Confirmed` | The reference capture, and one capture that is a local reference: [note 02][n02], section 1.2. It is the default of one product: [note 11][n11], D3 | `cotp`, test `decodes_the_connect_exchange_of_the_capture` |
+| Stacks and one product use the TPDU size exponents 12 and 13, which X.224 does not permit in class 0 | `Confirmed` | libiec61850: [note 02][n02], section 1.2. go-cotp, which also names iec61850bean: [note 17][n17]. The product D2000 offers up to 8,192 octets: [note 11][n11], D3. An archived stack, which is a low-trust source (decision Y11), uses 8,192 octets by default: [note 15][n15], entry 3. The rule is ITU-T X.224 (11/95), 13.3.4 | `cotp`, `CotpTpduSizeNotClass0` |
+| A CR can have no TPDU size | `Confirmed` | One capture that is a local reference: [note 02][n02], section 1.8. ITU-T X.224 (11/95), 13.3.4, and RFC 1006, section 5, give a default value | `cotp`, test `an_unknown_parameter_is_a_deviation_only_in_a_connect_confirm` |
+| The preferred maximum TPDU size is a count of units of 128 octets, and the count is 1 or more | `Unverified` | ITU-T X.224 (11/95), 13.3.4. A profile recommends the parameter, but the note gives no unit: [note 13][n13], NIST SP 500-206 | `cotp`, tests `the_preferred_size_counts_units_of_128_octets` and `each_parameter_error_comes_with_the_octet_that_causes_it` |
+| A real product sends a CR and a CC with no user data. X.224 permits none in class 0 | `Confirmed` | The reference capture. ITU-T X.224 (11/95), 13.3.5 and 13.4.5. The `icsnpp-iccp` parser has the same rule: [note 19][n19] | `cotp`, `CotpUserDataInConnect` |
+| A real product sends the sequence number zero in each DT, as X.224 requires in class 0 | `Confirmed` | The reference capture and the Axon capture. ITU-T X.224 (11/95), 13.7.3 | `cotp`, `CotpDataSequenceNonZero` |
+| If a parameter occurs two times, a receiver uses the last value | `Unverified` | ITU-T X.224 (11/95), 13.2.3 | `cotp`, `CotpDuplicateParameter` |
+| A receiver ignores a parameter of a CR that X.224 does not define. In a CC, such a parameter is a protocol error | `Unverified` | ITU-T X.224 (11/95), 13.2.3 | `cotp`, `CotpUnknownParameter` |
+| A session ACCEPT can arrive in two DT TPDUs | `Confirmed` | One capture that is a local reference. [Note 02][n02], section 1.8 | `cotp`, test `joins_an_accept_that_is_split_at_24_octets` |
+
+go-cotp also accepts the exponents 14 to 16 ([note 17][n17]). Both modes reject them.
+
+## Session
+
+| Fact | Status | Sources | Code |
+|---|---|---|---|
+| The session ACCEPT of a real product carries no selector | `Confirmed` | The reference capture, and one capture that is a local reference: [note 02][n02], section 1.3 | `session`, test `decodes_connect_and_accept_of_the_capture` |
+| A data TSDU starts with the octets `01 00 01 00`, and user information follows them | `Confirmed` | The reference capture. libiec61850: [note 02][n02], section 1.3. A study of real traffic: [note 10][n10], Ortiz Silva. ITU-T X.225 (11/95), 6.3.7 and 8.3.11.4. The synthetic `icsnpp-iccp` files have only one `01 00`, and they are no proof of the wire format: [note 09][n09] | `session`, test `a_data_tsdu_has_the_full_header_and_user_information` |
+| A length from 0 to 254 has one octet | `Confirmed` | The reference capture and the Axon capture. ITU-T X.225 (11/95), 8.2.5 | `session`, `SessionLengthNotShortest` |
+| A length of 255 or more has three octets, and the first one is `FF` | `Confirmed` | ITU-T X.225 (11/95), 8.2.5. One project reports it from a real peer: [note 12][n12], "ST-Q3 and ST-Q5" | `session`, test `reads_a_three_octet_length` |
+| A real product sends the parameters in the ascending order of their codes | `Confirmed` | The reference capture and the Axon capture. libiec61850: [note 02][n02], section 1.3. ITU-T X.225 (11/95), 8.2.6 | `session`, `SessionParameterOrder` |
+| Each SPDU has its own list of permitted parameters | `Unverified` | ITU-T X.225 (11/95), 8.2.1 and the tables of 8.3. The text gives a receiver no rule for a parameter of another list | `session`, `SessionParameterNotPermitted` |
+| A receiver ignores a parameter whose code X.225 does not define | `Unverified` | ITU-T X.225 (11/95), 8.2.6 and A.4.3.1.1 | `session`, test `applies_the_two_modes` |
+| For a parameter that is not mandatory, a length of zero means that the parameter is absent | `Unverified` | ITU-T X.225 (11/95), 8.2.6 | `session`, test `a_length_of_zero_means_that_an_optional_parameter_is_absent` |
+| A session selector has at most 16 octets | `Confirmed` | ITU-T X.225 (11/95), Tables 11 and 14. A profile has the same limit: [note 13][n13], NIST SP 500-206. So does the standard of an operator: [note 11][n11], D8 | `session`, test `a_parameter_that_the_decoder_reads_has_a_permitted_length` |
+| The user data of a CONNECT in parameter 193 can exceed 512 octets | `Unverified` | Derived from the size of a request with a certificate: [note 02][n02], section 1.3. ITU-T X.225 (11/95), Table 11, permits 512 octets. No source shows a peer that sends more in this parameter | `session`, `SessionUserDataOver512` |
+| A CONNECT can have its user data in parameter 194 in place of parameter 193 | `Confirmed` | ITU-T X.225 (11/95), 8.3.1.21. One project reports it from a real peer: [note 12][n12], "ST-Q3 and ST-Q5". go-iec61850 does it above 512 octets: [note 02][n02], section 1.3. A profile has the same rule: [note 13][n13], NIST SP 500-206 | `session`, test `more_than_512_octets_of_user_data_in_a_connect_are_a_deviation` |
+| A REFUSE with the reason 2 can carry user data of the peer in the same parameter | `Unverified` | ITU-T X.225 (11/95), 8.3.5.10 | `dissect`, test `an_spdu_that_opens_a_connection_selects_the_decoder_of_its_user_data` |
+
+## Presentation
+
+| Fact | Status | Sources | Code |
+|---|---|---|---|
+| Peers use the presentation context identifiers 1 for ACSE and 3 for MMS | `Confirmed` | The reference capture and the Axon capture. libiec61850, and one capture that is a local reference: [note 02][n02], section 1. Answers on a Wireshark forum give 3 to MMS: [note 17][n17]. X.226 requires only odd identifiers from the caller | `dissect`, `PresentationContextAssumed` |
+| A real product sends user data with the full encoding (tag `61`), and an MMS PDU in it as a single ASN.1 value | `Confirmed` | The reference capture. The Axon capture shows the same for an AARQ. libiec61850: [note 02][n02], section 1.4. ITU-T X.226 (07/94), 8.4.2 | `presentation`, test `decodes_the_pdv_of_a_data_ppdu` |
+| The protocol version and the presentation requirements of a CP and a CPA can be absent | `Confirmed` | The CP of the Axon capture has no version. The CPA of the reference capture has no requirements. libiec61850 sends neither: [note 02][n02], section 1.8. ITU-T X.226 (07/94), 8.2 | `presentation`, tests `decodes_the_cpa_of_the_capture` and `a_ppdu_with_only_the_mode_selector_has_no_fields` |
+| A real product sends the fields of a CP and a CPA in the order of the definition | `Confirmed` | The reference capture. The Axon capture shows the same for a CP. ITU-T X.226 (07/94), 8.2, and ITU-T X.690 (02/2021), 8.9.2 | `presentation`, `FieldOrder` |
+| A receiver ignores a field of a CP that X.226 does not define. In each other PPDU, such a field is an error | `Unverified` | ITU-T X.226 (07/94), 8.5.1 and 6.4.4.3 | `presentation`, `UnknownField` |
+| The first amendment of X.226 adds the fields 11, 12, and 14 to a CP, and the fields 11 and 13 to a CPA | `Unverified` | ITU-T X.226 Amendment 1 (08/97) | `presentation`, tests `a_cp_can_have_fields_that_the_decoder_does_not_read` and `a_cpa_applies_the_rules_for_its_fields_in_both_modes` |
+| More user data elements can follow a CP. They repeat its user data in other transfer syntaxes | `Unverified` | ITU-T X.226 (07/94), 8.2 and 8.3.3 | `presentation`, test `more_user_data_can_follow_a_cp` |
+| A CP can name a default context | `Confirmed` | ITU-T X.226 (07/94), 8.2 and 6.2.6.2. Part 702 of IEC 60870-6 asks for the name: [note 12][n12], "AL-Q13 and ST-Q7", and [note 14][n14], from a 1996 draft. Only X.226 gives the layout, with an abstract syntax and a transfer syntax. No capture shows it | `presentation`, test `a_cp_can_name_a_default_context` |
+| A CPA gives a transfer syntax for each accepted context | `Confirmed` | The reference capture. ITU-T X.226 (07/94), 6.2.3.5 | `presentation`, test `decodes_the_cpa_of_the_capture` |
+| A CPA gives a reason for each context that the provider rejects | `Unverified` | ITU-T X.226 (07/94), 6.2.3.5. The reference capture shows only accepted contexts | `presentation`, test `wrap_cpa_writes_the_fields_that_each_result_requires` |
+
+A profile also tells a receiver to accept user data in the octet-aligned form ([note 13][n13], NIST SP 500-206). `decode_user_data` reads that form, and the dissector rejects it.
+
+## ACSE
+
+| Fact | Status | Sources | Code |
+|---|---|---|---|
+| The application context name `1.0.9506.1.1` is in use, and so is `1.0.9506.2.3` | `Confirmed` | The reference capture has the first name, and the Axon capture has the second. A capture that is a local reference has both, and four open stacks send the second: [note 02][n02], section 1.8. A profile names the second: [note 13][n13], NIST SP 500-206. So does the `icsnpp-iccp` parser: [note 19][n19] | `acse`, tests `decodes_the_aarq_of_the_capture` and `accepts_an_aarq_with_no_titles_and_the_other_context_name` |
+| An `EXTERNAL` in the user information can carry or omit the direct reference | `Confirmed` | The AARQ of the reference capture has it, and its AARE does not: [note 02][n02], section 1.5. The AARQ of the Axon capture has none | `acse`, tests `decodes_the_aarq_of_the_capture`, `decodes_the_aare_of_the_capture`, and `an_external_has_three_optional_fields_and_a_value` |
+| A real product sends an object identifier as the AP title and an integer as the AE qualifier (form 2) | `Confirmed` | The reference capture and the Axon capture. Documents of more products: [note 02][n02], section 4. Part 702 of IEC 60870-6 tells a sender to use form 2: [note 12][n12], "AL-Q13 and ST-Q7", and [note 11][n11], D1 | `acse`, test `decodes_the_aarq_of_the_capture` |
+| An AP title and an AE qualifier can have form 1 | `Confirmed` | ITU-T X.227 (04/95), 9.1. Part 702 of IEC 60870-6 tells a receiver to accept form 1: [note 12][n12], "AL-Q13 and ST-Q7", and [note 11][n11], D1. Only X.227 gives the layout: a directory name, and a relative distinguished name. No capture shows it | `acse`, test `a_title_and_a_qualifier_have_two_forms` |
+| The AP titles and the AE qualifiers can be absent | `Confirmed` | libiec61850: [note 02][n02], section 1.5. ITU-T X.227 (04/95), 9.1 | `acse`, test `accepts_an_aarq_with_no_titles_and_the_other_context_name` |
+| A real product sends the fields of an AARQ and an AARE in the order of the definition | `Confirmed` | The reference capture. The Axon capture shows the same for an AARQ. ITU-T X.227 (04/95), 9.1, and ITU-T X.690 (02/2021), 8.9.2 | `acse`, `FieldOrder` |
+| In an AARE, the fields 12, 13, and 14 come after the field 29. X.227 bis adds them | `Unverified` | ITU-T X.227 bis (09/98), 9.1 | `acse`, test `the_order_of_an_aare_is_not_the_order_of_the_tag_numbers` |
+| A receiver ignores a field of an AARQ that X.227 does not define. In each other APDU, such a field is an error | `Unverified` | ITU-T X.227 (04/95), 7.4 and 7.3.3.4 | `acse`, `UnknownField` |
+| The list of application context names is the field 13 of an AARQ and the field 11 of an AARE | `Unverified` | ITU-T X.227 (04/95), 9.1 | `acse`, test `the_decoder_skips_the_defined_fields_that_it_does_not_read` |
+| The authentication has three fields: 10 to 12 in an AARQ, and 8 to 10 in an AARE | `Confirmed` | ITU-T X.227 (04/95), 9.1. go-iec61850 sends the three fields, with the tags `AC` and `AA` for the value: [note 02][n02], section 5.3. One project reports a mechanism name and a value from a real peer: [note 12][n12], "ST-Q3 and ST-Q5" | `acse`, test `an_aarq_and_an_aare_have_three_authentication_fields` |
+| An AARE has a result source with a diagnostic, as X.227 requires | `Confirmed` | The reference capture. ITU-T X.227 (04/95), 9.1 | `acse`, tests `decodes_the_aare_of_the_capture` and `a_missing_required_field_is_an_error_at_the_apdu` |
+| A sender can select one of three encodings for the value of an `EXTERNAL` | `Unverified` | ITU-T X.690 (02/2021), 8.18.6 | `acse`, test `an_external_has_three_optional_fields_and_a_value` |
+
+Both modes accept these variations, although a standard does not permit them. No source shows a peer with one of them.
+
+- An AARE has no diagnostic (ITU-T X.227 (04/95), 9.1).
+- An `EXTERNAL` has no reference (ITU-T X.690 (02/2021), 8.18.4).
+- An AP title and an AE qualifier have different forms (ITU-T X.227 (04/95), 9.1).
+
+## MMS PDU names
+
+The `decode` command names an MMS PDU from its first octet. It does not decode the PDU.
+
+| Fact | Status | Sources | Code |
+|---|---|---|---|
+| The first octets of a confirmed request and response are `A0` and `A1`, and that of an unconfirmed PDU is `A3`. For an initiate request and response, they are `A8` and `A9` | `Confirmed` | The reference capture. The module of Wireshark: [note 02][n02], section 2.1. Captures in [note 16][n16] show `A0`, `A3`, and `A8` | `cli::decode`, test `the_reference_capture_decodes_in_tolerant_mode` |
+| The requests and the responses for cancel (`85`, `86`) and conclude (`8B`, `8C`) are primitive | `Unverified` | The MMS module of Wireshark: [note 02][n02], section 2.1 | `cli::decode`, test `a_primitive_mms_pdu_prints_its_name` |
+| The first octets of the other PDUs are `A2`, `A4`, `A7`, `AA`, and `AD` | `Unverified` | The MMS module of Wireshark: [note 02][n02], section 2.1 | `cli::decode`, test `the_first_octet_gives_the_name_of_an_mms_pdu` |
+
+[n01]: research/01-tase2-application-layer.md
+[n02]: research/02-osi-mms-stack-and-security.md
+[n09]: research/09-traffic-captures.md
+[n10]: research/10-literature-academic.md
+[n11]: research/11-literature-industry.md
+[n12]: research/12-literature-community.md
+[n13]: research/13-more-academic-sources.md
+[n14]: research/14-more-industry-sources.md
+[n15]: research/15-more-implementations-and-community-sources.md
+[n16]: research/16-blog-posts.md
+[n17]: research/17-more-implementations-and-forums.md
+[n19]: research/19-icsnpp-iccp-review.md

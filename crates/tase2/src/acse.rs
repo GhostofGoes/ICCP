@@ -40,10 +40,12 @@
 //!
 //! # Rules of the decoder
 //!
-//! - A field has one accepted form. A field with an explicit tag, a list, or a group is
-//!   constructed. An integer, an object identifier, or a bit string with an implicit tag is
-//!   primitive. X.690 also permits a bit string in the constructed form, but a borrowed field
+//! - A field that the decoder reads has one accepted form. A field with an explicit tag, a list, or
+//!   a group is constructed. An integer, an object identifier, or a bit string with an implicit tag
+//!   is primitive. X.690 also permits a bit string in the constructed form, but a borrowed field
 //!   cannot hold it. The decoder does not support that form.
+//! - A field of an APDU that the decoder skips can have either form. The data value descriptor of
+//!   an `EXTERNAL` must be primitive, although the decoder also skips it.
 //! - The decoder skips some of the fields that X.227 and X.227 bis define, because this crate does
 //!   not use them. The documentation of [`decode`] names them for each APDU. Such a field is not an
 //!   unknown field, but the decoded value does not show that it was there.
@@ -80,6 +82,28 @@
 //!   - A required field is missing. The offset is the position of the element that must hold it.
 //! - [`DecodeErrorKind::Rejected`] in the strict mode for each deviation.
 //! - Each error of [`Reader::read`].
+//!
+//! # Evidence
+//!
+//! The tolerant mode accepts two deviations. Each one has a fact behind it, with a status and the
+//! sources in the [evidence register][evidence]:
+//!
+//! - [`Deviation::FieldOrder`]: a real product sends the fields of an AARQ and an AARE in the order
+//!   of the definition. Status: Confirmed.
+//! - [`Deviation::UnknownField`]: a receiver ignores an undefined field in an AARQ only. Status:
+//!   Unverified.
+//!
+//! The decoder accepts these variations in both modes, and it reports nothing:
+//!
+//! - The name of the application context is 1.0.9506.2.3 or 1.0.9506.1.1. Status: Confirmed.
+//! - An AARE has no [`diagnostic`](Aare::diagnostic), although X.227 requires the field. No source
+//!   shows a peer that omits it.
+//! - An `EXTERNAL` has no reference, although X.690 8.18.4 requires one or both. No source shows a
+//!   peer that omits both.
+//! - An AP title and an AE qualifier have different forms, although X.227 9.1 requires the same
+//!   form. No source shows a peer that mixes them.
+//!
+//! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
 use crate::ber::{BitString, Budget, Class, Oid, Reader, Tag, Tlv, Writer, decode_integer};
 use crate::dialect::{DecodeCtx, Deviation};

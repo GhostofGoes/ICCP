@@ -4,7 +4,7 @@ Instructions for AI agents that change this repository. [CONTRIBUTING.md](CONTRI
 
 ## Status
 
-The project is in the design phase. [`docs/design.md`](docs/design.md) is the design, and [`docs/decisions.md`](docs/decisions.md) records the decisions of the maintainer. If neither file covers a point, do not settle the point in code or configuration without the maintainer's approval.
+Milestone 1 of the [plans](docs/plans/README.md) is complete: the `tase2` crate decodes and encodes the five layers below MMS. [`docs/design.md`](docs/design.md) is the design, and [`docs/decisions.md`](docs/decisions.md) records the decisions of the maintainer. If neither file covers a point, do not settle the point in code or configuration without the maintainer's approval.
 
 `go/doc.go` is a placeholder package for the Go tools.
 
@@ -34,6 +34,8 @@ The project is in the design phase. [`docs/design.md`](docs/design.md) is the de
 - The `cargo-deny` version is in the `Makefile` and in `.github/workflows/ci.yml`.
 - The `cargo-fuzz` version is in the `Makefile` and in `.github/workflows/fuzz.yml`.
 - The names of the fuzz targets are in `fuzz/Cargo.toml` and in the matrix of `.github/workflows/fuzz.yml`. Each target also has a folder in `fuzz/seeds/`.
+- The minimum Rust version is in the root `Cargo.toml`, `README.md`, `docs/design.md`, and `crates/tase2/src/lib.rs`. A new minimum also needs a new row in `docs/decisions.md`.
+- The status of a `Deviation` is in `docs/evidence.md` and in the documentation of its module in `crates/tase2/src/`. A new variant needs a row in `docs/evidence.md`.
 - The list of supported platforms is in `README.md`, `.cargo/deny.toml`, and the test matrix in `.github/workflows/ci.yml`.
 - The commit types are in `prek.toml`, `.github/workflows/commits.yml`, `CONTRIBUTING.md`, and the parsers of `releasaurus.toml`.
 - The crates of the workspace are in `crates/` and in the `sub_packages` list of `releasaurus.toml`. The `tase2` crate is not in the list, because the package has the same name.

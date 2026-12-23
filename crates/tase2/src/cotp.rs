@@ -28,6 +28,24 @@
 //! assert_eq!(cotp::decode(writer.as_bytes(), &mut ctx)?, request);
 //! # Ok::<(), Box<dyn core::error::Error>>(())
 //! ```
+//!
+//! # Evidence
+//!
+//! The tolerant mode accepts five deviations. Each one has a fact behind it, with a status and the
+//! sources in the [evidence register][evidence]:
+//!
+//! - [`Deviation::CotpTpduSizeNotClass0`]: stacks and one product use the size exponents 12 and 13,
+//!   which class 0 does not permit. Status: Confirmed.
+//! - [`Deviation::CotpUserDataInConnect`]: a real product sends a CR and a CC with no user data.
+//!   Status: Confirmed.
+//! - [`Deviation::CotpDataSequenceNonZero`]: a real product sends the sequence number zero in each
+//!   DT. Status: Confirmed.
+//! - [`Deviation::CotpDuplicateParameter`]: a receiver uses the last value of a repeated parameter.
+//!   Status: Unverified.
+//! - [`Deviation::CotpUnknownParameter`]: a receiver ignores an undefined parameter in a CR only.
+//!   Status: Unverified.
+//!
+//! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
 use alloc::collections::TryReserveError;
 use alloc::vec::Vec;
@@ -205,8 +223,8 @@ impl Disconnect {
 /// - [`Deviation::CotpTpduSizeNotClass0`].
 /// - [`Deviation::CotpDuplicateParameter`], for a parameter that the decoder reads. The last value
 ///   applies, but each value must be valid.
-/// - [`Deviation::CotpUnknownParameter`], for a parameter of a CC that X.224 does not define. The
-///   decoder skips the parameter.
+/// - [`Deviation::CotpUnknownParameter`], for a parameter of a CC that X.224 does not define for a
+///   CC. The decoder skips the parameter.
 /// - [`Deviation::CotpUserDataInConnect`].
 /// - [`Deviation::CotpDataSequenceNonZero`].
 ///

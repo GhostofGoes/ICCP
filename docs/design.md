@@ -161,6 +161,30 @@ Each decoder has two modes (J1):
 
 Each decoder enforces limits on PDU size, nesting depth, and element counts in both modes. The limits of the parser in note 19 serve as the first defaults, with one exception. The limit on BER elements in one PDU follows from the negotiated PDU size. The 4,096 elements of that parser are too few for a report of 800 points of the type `Data_RealQTimeTagExtended`.
 
+### Limits of the decoders in milestone 1
+
+The decoders of milestone 1 have these limits on purpose. Some of them reject input that a standard permits.
+
+- A BER length has at most four octets after its first octet.
+- A selector or a bit string in a BER field has the primitive form only.
+- A constructed string has primitive parts only.
+- An object identifier with an arc above 64 bits is an error.
+- The session decoder does not support segments of the session layer, or a GIVE TOKENS SPDU with a parameter.
+- The presentation decoders support neither the simple encoding of user data nor its bare form, which is a value with no element around it. The user data of a CP with no context definition list has the simple encoding, so `decode_cp` rejects that CP.
+- The user information of an ACSE APDU holds at most one `EXTERNAL`.
+- In one PDU, the search for the end of indefinite lengths passes at most `max_ber_elements` times `max_ber_depth` elements.
+- After a gap that it cannot place, the dissector does not guess where a frame starts. It stops for that side until the program calls `resync`.
+- The presentation context map comes only from the first TSDU of the caller, which is the side that opens the connection. Each loss on that side ends the use of the map.
+- The capture reader holds the capture in memory, with limits of 1 GiB of capture data and 65,536 connections.
+- Without the flag `--resync`, the `decode` command does not decode a connection whose start is not in the capture. It also does not decode a side after a lost framing.
+
+Two rules of the modes need a statement:
+
+- If a COTP TPDU repeats a parameter that the decoder reads, the strict mode rejects it. The tolerant mode uses the last value, as X.224 tells a receiver, and it reports the deviation.
+- Both modes accept an AARE with no diagnostic, although X.227 requires that field.
+
+Part 702 of IEC 60870-6 asks the presentation layer for three things (notes 12 and 14). They are default context negotiation, a default context name, and the simple encoding of user data. Milestone 1 decodes the default context name. It supports neither the negotiation nor the simple encoding.
+
 ### Lower layers
 
 The lower layers implement the subset that note 02, section 1, lists:

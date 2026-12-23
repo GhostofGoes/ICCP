@@ -136,9 +136,11 @@ impl<'a, 'b> Reader<'a, 'b> {
     ///
     /// After an error, the reader does not move, so a loop must stop at the first error.
     ///
-    /// If the end-of-contents octets are missing, the error has the offset of the element that this
-    /// call reads, even if a nested element also has no end. The error has the same offset if the
-    /// scan work goes over its limit.
+    /// In this search, the input can end where the next element or the end-of-contents octets must
+    /// start, or after the first end-of-contents octet. The error then has the offset of the
+    /// element that this call reads, even if a nested element also has no end. The error has the
+    /// same offset if the scan work goes over its limit. If the input ends in the tag, the length,
+    /// or the definite content of a nested element, the error has the offset of that element.
     ///
     /// # Errors
     ///

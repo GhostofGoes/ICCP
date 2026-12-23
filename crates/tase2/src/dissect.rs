@@ -12,7 +12,7 @@
 //! use tase2::limits::Limits;
 //! use tase2::{cotp, presentation, session, tpkt};
 //!
-//! // One MMS PDU in the presentation context 3, with the headers of all layers.
+//! // One MMS PDU in the presentation context 3, with the headers of the four layers that carry it.
 //! let mut buf = [0; 64];
 //! let mut writer = Writer::new(&mut buf);
 //! writer.prepend(&[0xA0, 0x03, 0x02, 0x01, 0x05])?;
@@ -123,6 +123,15 @@
 //! - X.226 8.4.1.4 permits session data that has only the value, with no element `61` around it, if
 //!   the connection has one presentation context. ICCP has two of them, and the dissector does not
 //!   support that form.
+//!
+//! # Evidence
+//!
+//! The dissector adds one tolerant rule to the ones of the layers, for the deviation
+//! [`Deviation::PresentationContextAssumed`]. The fact behind it is that peers use the context
+//! identifiers 1 for ACSE and 3 for MMS. Its status in the [evidence register][evidence] is
+//! Confirmed.
+//!
+//! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
 use alloc::vec::Vec;
 use core::fmt;

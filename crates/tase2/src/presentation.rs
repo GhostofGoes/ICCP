@@ -40,17 +40,19 @@
 //!
 //! # Rules of the decoders
 //!
-//! - A field has one accepted form. A list or a group is constructed. An integer, an object
-//!   identifier, or a string is primitive. X.690 also permits a string in the constructed form, but
-//!   a borrowed field cannot hold it. The decoders do not support that form.
+//! - A field that a decoder reads has one accepted form. A list or a group is constructed. An
+//!   integer, an object identifier, or a string is primitive. X.690 also permits a string in the
+//!   constructed form, but a borrowed field cannot hold it. The decoders do not support that form.
 //! - The user data of a PPDU must have the full encoding, with the tag `61`. The decoders do not
 //!   support the simple encoding, with the tag `40` or `60`.
 //! - A decoder skips some of the fields that X.226 and its first amendment define, because this
 //!   crate does not use them. The documentation of each decoder names them. Such a field is not an
 //!   unknown field, but the decoded value does not show that it was there.
 //! - In a CP, the decoder also skips each field that X.226 does not define, because X.226 8.5.1
-//!   tells a receiver to ignore it. In each other PPDU, X.226 6.4.4.3 makes an unknown field an
-//!   error. It is the deviation [`Deviation::UnknownField`], and the tolerant mode skips the field.
+//!   tells a receiver to ignore it. The exception is an item of the context definition list, where
+//!   such a field is [`DecodeErrorKind::InvalidTag`]. In each other PPDU, X.226 6.4.4.3 makes an
+//!   unknown field an error. It is the deviation [`Deviation::UnknownField`], and the tolerant mode
+//!   skips the field.
 //! - A sequence of fields with context tags has the ascending order of the tag numbers, with the
 //!   user data last. A field that comes after a later one, or after an equal one, is the deviation
 //!   [`Deviation::FieldOrder`]. An unknown field, and a field that the decoder skips in a CP, have
@@ -75,6 +77,18 @@
 //!   field is missing. The offset is then the position of the element that must hold the field.
 //! - [`DecodeErrorKind::Rejected`] in the strict mode for each deviation.
 //! - Each error of [`Reader::read`].
+//!
+//! # Evidence
+//!
+//! The tolerant mode accepts two deviations. Each one has a fact behind it, with a status and the
+//! sources in the [evidence register][evidence]:
+//!
+//! - [`Deviation::FieldOrder`]: a real product sends the fields of a CP and a CPA in the order of
+//!   the definition. Status: Confirmed.
+//! - [`Deviation::UnknownField`]: a receiver ignores an undefined field in a CP only. Status:
+//!   Unverified.
+//!
+//! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
 use core::iter;
 
@@ -331,7 +345,8 @@ pub struct Cp<'a> {
     /// The presentation selector of the called side (`82`).
     pub called_psel: Option<&'a [u8]>,
     /// The default context (`A6`). A responder that does not support it must reject the connection
-    /// with the provider reason 5 (X.226 6.2.6.2).
+    /// with a CPR that has two fields: the provider reason 5, and the default context result 2 (tag
+    /// number 7). X.226 6.2.6.2 requires both. A [`Cpr`] does not hold the default context result.
     pub default_context: Option<DefaultContext<'a>>,
     /// The functional units of the presentation layer (`88`): bit 0 for the context management, and
     /// bit 1 for the context restoration.
@@ -458,7 +473,8 @@ impl<'a> Pdv<'a> {
 /// The decoder skips these fields, which X.226 and its first amendment define: the user session
 /// requirements (tag number 9), the protocol options (11), the nominated context (12), and the
 /// extensions (14). It also skips the parameters of the X.410 mode, and each field that X.226 does
-/// not define.
+/// not define. The exception is an item of the context definition list, where a field that X.226
+/// does not define is [`DecodeErrorKind::InvalidTag`].
 ///
 /// This decoder reports only the deviation [`Deviation::FieldOrder`].
 ///

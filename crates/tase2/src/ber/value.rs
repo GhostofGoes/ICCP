@@ -123,6 +123,9 @@ fn split_arc(content: &[u8]) -> Option<(u64, &[u8])> {
 }
 
 /// A bit string. It borrows its data octets.
+///
+/// `==` compares the octets, and the unused bits count. Two bit strings with the same value can
+/// therefore be different. [`bit`](Self::bit) ignores the unused bits, so use it to compare values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BitString<'a> {
     /// The count of bits at the end of the last octet that are not part of the value.

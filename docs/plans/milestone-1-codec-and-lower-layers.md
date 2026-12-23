@@ -1431,3 +1431,68 @@ Files:
 - [ ] Step 3: Update the status text in `README.md` and `AGENTS.md`: milestone 1 is complete, and the crate decodes the lower layers. Mark the milestone in `docs/plans/README.md`. Add a table of the features to `README.md`. Also add these sentences to it: "The minimum Rust version is 1.100. It rises only in a minor release. The protocol crate forbids `unsafe` code." Add the same rule for the minimum Rust version to `CONTRIBUTING.md`.
 - [ ] Step 4: Run `make all`. Expected: it passes.
 - [ ] Step 5: Commit with `git commit -m "docs: add the evidence register and the milestone 1 status"`.
+
+## Changes during execution
+
+The code differs from the task text above in the points of this table. The task text stays as it was. For a rule of a standard, [`docs/evidence.md`](../evidence.md) has the clause.
+
+| Task | Difference | Reason |
+|---|---|---|
+| 1 | `make package` gives `--allow-dirty` to `cargo package` | `make all` runs before the commit, and `cargo package` rejects changed files without that flag |
+| 1 | The hook `tombi-format` excludes `Cargo.lock` | Cargo writes that file with its own indentation, and it undoes the format |
+| 3 | `Tlv` has a fifth public field, `content_offset` | A nested reader needs the start of the content, and a length that is not in its shortest form hides it |
+| 3 | `Tlv` is `#[non_exhaustive]` | A new field is then not a breaking change |
+| 3 | The universal tag 0 gives `InvalidTag`, except in the two octets that end an indefinite element | BER reserves this tag number, and the task text names no result for it |
+| 3 | `enter` gives `InvalidTag` for a primitive element | A primitive element holds no other element |
+| 3 | The search for the end of indefinite elements has its own limit for each PDU: `max_ber_elements` times `max_ber_depth` | Without it, one PDU of 16 MiB with 31 indefinite levels used 1.8 seconds |
+| 3 | `proptest` has only the feature `std` | This adds fewer crates to `Cargo.lock` |
+| 4 | `Oid::arcs` and `string_parts` name their captured lifetimes with `+ use<...>`. The iterators of `Cp` and `Cpa` (Task 10) do the same | The iterators otherwise also borrow the arguments of the functions |
+| 4 | `string_parts` accepts one level of parts. A constructed part gives `InvalidTag` | No known peer nests constructed strings |
+| 4 | `decode_integer` accepts an encoding that is not in its shortest form, with no deviation | A peer can send such an integer, and the function has no decoder context for a report |
+| 5 | `EncodeError` has a fourth variant, `InvalidValue` | `ValueTooLarge` does not describe an object identifier with one arc |
+| 7 to 11 | The encoder of each layer writes all of its octets or none | Each layer then has the contract of the BER writer |
+| 7 | In a CC, a parameter that X.224 does not define for it is the new deviation `CotpUnknownParameter`. The strict mode rejects it, and the tolerant mode skips it and reports it. In a CR, both modes skip it with no report. The test `applies_the_two_modes` uses a CR for it | X.224 tells a receiver to ignore an undefined parameter in a CR only |
+| 7 | A repeated parameter is the new deviation `CotpDuplicateParameter`, and the last value applies | X.224 tells a receiver to use the last value |
+| 7 | A preferred maximum TPDU size of zero is `InvalidValue` | X.224 requires a count of 1 or more |
+| 8 | After an error on a TPDU without the EOT mark, the reassembler is not idle. It drops each TPDU up to and including the next EOT mark | The rest of a dropped TSDU otherwise comes out as a full TSDU |
+| 8 | The capacity of the buffer never goes above `max_tsdu_len` | A `Vec` doubles its capacity, so the buffer otherwise uses up to two times the limit |
+| 8 and 12 | `Reassembler` has the new function `tpdu_lost` | The dissector can lose a TPDU before the reassembler gets it |
+| 9 | `SessionUnknownParameter` is now `SessionParameterNotPermitted`, for a code that X.225 defines only for another SPDU or position. The decoder skips an undefined code in both modes. Two assertions of the test `applies_the_two_modes` changed | X.225 tells a receiver to ignore an undefined code |
+| 9 | A length of three octets for a value below 255 is the new deviation `SessionLengthNotShortest` | X.225 does not permit that form |
+| 9 | A length of zero means that an optional parameter is absent, a selector has 1 to 16 octets, and a data TSDU needs user information | X.225 has these rules, and the task text omits them |
+| 9 | A DATA TRANSFER or a GIVE TOKENS with a parameter gives `UnknownPdu` | No known ICCP peer uses the segments of the session layer |
+| 10 and 11 | Fields in a wrong order are the new deviation `FieldOrder` | A conformant encoder writes the fields in the order of the definition |
+| 10 | The decoder skips an unknown field of a CP in both modes. It is a deviation only in the other PPDUs. The test `applies_limits_and_modes` changed | X.226 tells a receiver to ignore an undefined element in a CP |
+| 10 | More user data elements can follow the CP element | X.226 permits them |
+| 10 | A CPA skips the fields 11 and 13 with no deviation | The first amendment of X.226 defines them |
+| 10 | `Cp` has the field `default_context` | A responder must see a default context to reject it |
+| 10 | `wrap_cpa` writes the provider reason 0 for a result of 2 | X.226 requires a reason for that result |
+| 11 | The decoder skips an unknown field of an AARQ in both modes. It is a deviation only in the other APDUs | X.227 tells a receiver to ignore an undefined field in an AARQ |
+| 11 | More tag numbers are known fields that the decoder skips, for example 13 in an AARQ and 11 in an AARE | X.227 and X.227 bis define them |
+| 11 | `acse_requirements`, `mechanism_name`, and `authentication_value` replace the field `authentication` of `Aarq`. `Aare` has the same three fields | One raw slice failed for an undefined field between them, and the AARE lost the answer of the responder |
+| 11 | The decoder accepts three encodings for the value of an `EXTERNAL` | X.690 lets the sender select one of them |
+| 11 | `ApTitle` and `AeQualifier` are `#[non_exhaustive]` | X.227 bis adds a third form |
+| 12 | `push` takes `&mut &[u8]` and moves it past the octets that it used. After an error, the caller calls again with the rest | The dissector then stores only one partial frame for each side |
+| 12 | After a wrong version or a length below 7 in a TPKT header, the side loses its framing. The new function `framing_lost` reports that state | A guess about the next frame can turn the content of a PDU into a false PDU |
+| 12 | The new function `gap` takes the exact count of missing octets | With the count, the dissector can find the next frame after a gap inside a frame |
+| 12 | `resync` states that the next octets start a frame. A program that starts after the first octet of a side calls it first | A passive reader cannot know its position in the stream |
+| 12 | The EOT mark of a rejected TPDU counts only with the header `02 F0` | Peers differ on such TPDUs, so the dissector takes the safe result |
+| 12 | Only the first TSDU of the caller gives the presentation contexts. A loss on that side, a later CONNECT of the caller, and the end of the session connection end their use | Octets of one peer must not change the meaning of the octets of the other, and a second session connection can have other contexts |
+| 13 | `Segment` has the count `missing` in place of the flag `gap` | The dissector needs the exact count |
+| 13 | `Connection` has the field `starts_at_syn` | The `decode` command does not decode a connection whose start is not in the capture |
+| 13 | With no SYN in the capture, the sender of a SYN ACK is the called side | Only the called side sends a SYN ACK |
+| 13 | A connection ends at a RST or at a FIN of both sides | Two connections between the same endpoints otherwise come out as one |
+| 13 | An acknowledgment of the other side shows that octets are lost, and the segments that wait for them come out | One lost packet otherwise moves each later segment of its side to the end of the capture |
+| 13 | The reader has limits, for example 1 GiB of capture data and 65,536 connections | The file is not trusted, so the memory of the reader needs a bound |
+| 14 | The table of MMS names in the task has four wrong octets. The correct ones are `85` (cancel request), `86` (cancel response), `8B` (conclude request), and `8C` (conclude response) | These four PDUs are primitive, as note 02, section 2.1, shows |
+| 14 | `DecodeOptions` has the field `resync`, and the program has the flag `--resync` | A lost TCP segment often holds full frames, and a person needs a way to continue with a marked guess |
+| 14 | The `GAP` line has the count of missing octets. The lines `LOST` and `RESYNC` are new, and the result of `run` also counts the `LOST` lines | A person must see where the decoding stops and where a guess starts |
+| 14 | `CaptureError` has a third variant, `Output` | An error of the output is not an error of the capture file |
+| 15 | The `dissect` target reads a third octet, which selects one gap | The fuzzing then also covers `gap` |
+| 15 | `dissect` has a second seed, which starts at the CONNECT | The chunks of the first seed do not agree with its frames, so that seed reaches only the CR and the CC |
+| 15 | `make fuzz` also gives `-timeout=10` | A decoder that hangs then counts as a crash |
+| 15 | `releasaurus.toml` names `fuzz/Cargo.lock`, `make clean` also removes the output of the fuzz project, and `make deny` also checks its dependencies | A release otherwise leaves an old version in that lock file, and `make deny` then fails |
+| 15 | `.cargo/deny.toml` permits the license NCSA | The libFuzzer code in `libfuzzer-sys` has this license, and the FSF lists it as compatible with the GPL |
+| 16 | Two of the first rows of the register are now `Confirmed`: a session ACCEPT in two DT TPDUs, and the size exponents 12 and 13 | The definition in the design gives that status to the sources of the research notes |
+| 16 | Three of the first rows have a narrower fact: the direct reference, the context identifiers, and 512 octets of user data | The sources do not support the wider text |
+| 16 | `CONTRIBUTING.md` also has a new status sentence | The old sentence was false after milestone 1 |

@@ -22,6 +22,11 @@ pub enum Mode {
 }
 
 /// A known deviation of a real peer.
+///
+/// The [evidence register][evidence] has a row for the fact behind each deviation, with a status
+/// and the sources. It also says which deviations a source shows at a peer.
+///
+/// [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Deviation {
@@ -41,7 +46,7 @@ pub enum Deviation {
         /// The code of the parameter.
         code: u8,
     },
-    /// A COTP connection confirm has a parameter that X.224 does not define.
+    /// A COTP connection confirm (CC) has a parameter that X.224 does not define for a CC.
     CotpUnknownParameter {
         /// The code of the parameter.
         code: u8,
@@ -56,7 +61,7 @@ pub enum Deviation {
     },
     /// The parameters of a session PDU are not in ascending order of their codes.
     SessionParameterOrder,
-    /// The user data of a session CONNECT is longer than 512 octets.
+    /// The user data in parameter 193 of a session CONNECT is longer than 512 octets.
     SessionUserDataOver512,
     /// A PDU has a field that is not known.
     UnknownField {
@@ -137,6 +142,10 @@ impl fmt::Display for Deviation {
 }
 
 /// A receiver of the deviations that a tolerant decoder finds.
+///
+/// A PDU can report many deviations. A hostile one can report about one for each of its octets, and
+/// the decoders have no limit for that. A sink that stores the deviations therefore needs its own
+/// limit. The implementation for `Vec` has none.
 pub trait DeviationSink {
     /// Receives one deviation, with the layer that found it and the offset in its input.
     fn report(&mut self, deviation: Deviation, layer: Layer, offset: usize);

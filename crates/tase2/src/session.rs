@@ -30,6 +30,22 @@
 //! assert_eq!(session::decode(writer.as_bytes(), &mut ctx)?, connect);
 //! # Ok::<(), Box<dyn core::error::Error>>(())
 //! ```
+//!
+//! # Evidence
+//!
+//! The tolerant mode accepts four deviations. Each one has a fact behind it, with a status and the
+//! sources in the [evidence register][evidence]:
+//!
+//! - [`Deviation::SessionLengthNotShortest`]: a length from 0 to 254 has one octet. Status:
+//!   Confirmed.
+//! - [`Deviation::SessionParameterOrder`]: a real product sends the parameters in the ascending
+//!   order of their codes. Status: Confirmed.
+//! - [`Deviation::SessionParameterNotPermitted`]: each SPDU has its own list of permitted
+//!   parameters. Status: Unverified.
+//! - [`Deviation::SessionUserDataOver512`]: the user data of a CONNECT in parameter 193 can exceed
+//!   512 octets. No source shows a peer that sends it. Status: Unverified.
+//!
+//! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
 use core::ops::RangeInclusive;
 
@@ -268,8 +284,9 @@ pub struct Release<'a> {
 /// The decoder does not examine the values, a mandatory parameter that is missing, the largest
 /// length of parameter 194, or a rule that depends on the protocol version.
 ///
-/// It does not support the segments of the session layer, which have a parameter in the DATA
-/// TRANSFER, or a GIVE TOKENS with a parameter. Both are an unknown PDU.
+/// It does not support a DATA TRANSFER or a GIVE TOKENS with a parameter. Both are an unknown PDU.
+/// The segments of the session layer have a parameter in the DATA TRANSFER, so the decoder does not
+/// support them.
 ///
 /// The tolerant mode reports these deviations:
 ///
@@ -279,7 +296,9 @@ pub struct Release<'a> {
 /// - [`Deviation::SessionParameterNotPermitted`]. The decoder skips the parameter.
 /// - [`Deviation::SessionUserDataOver512`].
 ///
-/// It can report a deviation and then return an error.
+/// It can report a deviation and then return an error. A parameter has two octets or more, and it
+/// can have more than one deviation. A hostile TSDU can therefore give about one deviation report
+/// for each octet.
 ///
 /// # Errors
 ///
@@ -585,9 +604,11 @@ impl Spdu<'_> {
     /// each length. It omits a field that is `None` and user data that is empty. A CONNECT with
     /// [`extended_user_data`](ConnectAccept::extended_user_data) always has parameter 194.
     ///
-    /// The function does not examine the values, the length of a selector, the limit of 512 octets
-    /// for the user data of a CONNECT, or a field that X.225 makes mandatory. [`decode`] can reject
-    /// the result, for example if the information of a [`Data`](Self::Data) is empty.
+    /// The function does not examine the values, the length of a selector, or a field that X.225
+    /// makes mandatory. It also does not examine the two limits for the user data of a CONNECT.
+    /// They are 512 octets in parameter 193, and 10,240 octets in parameter 194. [`decode`] can
+    /// reject the result, for example if the information of a [`Data`](Self::Data) is empty. An
+    /// empty selector decodes as `None`.
     ///
     /// # Errors
     ///

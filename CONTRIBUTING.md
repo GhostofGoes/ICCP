@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to tase2! This guide explains how to set up the project and submit a change.
 
-The project is in the design phase. Read the [Contribution Policy](#contribution-policy) before you write code.
+The project is in early development, and the first of seven milestones is complete. Read the [Contribution Policy](#contribution-policy) before you write code.
 
 When you take part, you agree to follow the [Code of Conduct](.github/CODE_OF_CONDUCT.md). To report a security problem, do not open an issue. Follow [SECURITY.md](.github/SECURITY.md).
 
@@ -83,6 +83,7 @@ On Windows, install [prek](https://prek.j178.dev/installation/) and [cargo-deny]
 | Install the Git hooks | `prek install` |
 | Run all formatters and linters | `prek run --all-files` |
 | Run Clippy | `cargo lint` |
+| Run Clippy on the protocol crate with no features | `cargo lint-core` |
 | Run the Rust tests | `cargo test-all` |
 | Run the Go tests | `go -C go test ./...` |
 | Check the dependencies | `cargo deny check` |
@@ -113,10 +114,11 @@ The lint levels are in the root [`Cargo.toml`](Cargo.toml), and CI denies all wa
 - Add `#![forbid(unsafe_code)]` to each crate that does not need unsafe code. Each unsafe block needs a `SAFETY` comment.
 - Give each lint exception a reason: `#[expect(clippy::indexing_slicing, reason = "...")]`.
 - A new dependency must have a license that [`.cargo/deny.toml`](.cargo/deny.toml) allows.
+- Each new version in `Cargo.lock` must be at least 14 days old. A plain `cargo update` can select a newer one, and no check of the repository finds it. Examine the publish date of each changed version on [crates.io](https://crates.io).
 
 [tombi](https://tombi-toml.github.io/tombi/) formats and lints the TOML files. It puts the keys of a `Cargo.toml` in the order of the Cargo schema. Its hooks download JSON Schemas from schemastore.org on the first run.
 
-The `rust-version` field in `Cargo.toml` is the oldest Rust version that the project supports. It is separate from the version in `rust-toolchain.toml`, which is for development and can be newer. To check it, install that version with rustup and run `make msrv`.
+The `rust-version` field in `Cargo.toml` is the oldest Rust version that the project supports. It is separate from the version in `rust-toolchain.toml`, which is for development and can be newer. To check it, install that version with rustup and run `make msrv`. The minimum Rust version rises only in a minor release.
 
 ## Fuzzing
 

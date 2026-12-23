@@ -20,6 +20,14 @@
 //! assert_eq!(frame, Frame::Complete { payload: &[0x02, 0xF0, 0x80], consumed: 7 });
 //! # Ok::<(), Box<dyn core::error::Error>>(())
 //! ```
+//!
+//! # Evidence
+//!
+//! The tolerant mode accepts one deviation, [`Deviation::TpktReservedNonZero`]. The fact behind it
+//! is that a real product sends the value zero in the reserved octet. Its status in the
+//! [evidence register][evidence] is Confirmed.
+//!
+//! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
 use crate::ber::Writer;
 use crate::dialect::{DecodeCtx, Deviation, Mode};

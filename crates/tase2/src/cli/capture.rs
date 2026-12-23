@@ -103,7 +103,8 @@ pub struct Segment {
     pub payload: Vec<u8>,
     /// The count of octets of this side that are missing before the segment, from the sequence
     /// numbers. Zero means that there is no gap. It is also zero for the first segment of a side
-    /// if no SYN or SYN ACK shows where the stream starts.
+    /// if no SYN or SYN ACK shows where the stream starts. The exception is a capture that cut all
+    /// payload of the first packet of the side: the count then has the octets of that packet.
     pub missing: u32,
 }
 
@@ -132,8 +133,10 @@ pub struct Connection {
     ///
     /// - At the packet that filled the gap, directly after the octets before it.
     /// - At a packet of the other side that acknowledges octets of the segment, before the payload
-    ///   of that packet. The other side then has the octets before the segment, so the capture lost
-    ///   them.
+    ///   of that packet. The other side then has the octets before the segment, so the reader takes
+    ///   them for lost and reports the gap. A capture can also record an acknowledgment before its
+    ///   data, for example after a merge of two captures. The reader then drops a segment that is
+    ///   only late.
     /// - At the packet that brought the waiting octets of its side above 1 MiB. Each waiting
     ///   segment counts as 64 octets more than its payload. Only the segments up to the next gap
     ///   come out, and this repeats while the count is above the limit.
@@ -162,6 +165,10 @@ pub struct Connection {
 ///   of the new connection. The payload can also be from the ended connection, if it arrived after
 ///   the end.
 ///
+/// After the end, the reader drops a packet whose payload has only sequence numbers of the ended
+/// connection. It takes the packet for a repeat. If the capture lost the handshake of a new
+/// connection, octets of the new connection can have such numbers, and the reader drops them too.
+///
 /// These rules can split one connection. A late SYN ACK for an older SYN does that, and so does a
 /// SYN ACK that acknowledges payload of the SYN. [`Connection::starts_at_syn`] is `false` for the
 /// later part.
@@ -175,6 +182,12 @@ pub struct Connection {
 ///
 /// A file that ends in the middle of a packet gives the connections up to that point. A damaged
 /// length that points after the end of the file has the same effect.
+///
+/// The function returns each payload, so it holds the capture in memory. For a large capture, it
+/// uses at most about three times the length of the capture data (a measured factor of 2.9). The
+/// limit of 1 GiB for that data bounds this part. Each connection also adds up to about 1 KB, so a
+/// capture of many short connections has a larger factor. The limit on connections bounds that
+/// part.
 ///
 /// # Errors
 ///
