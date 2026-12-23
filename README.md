@@ -17,6 +17,30 @@ The planned scope is:
 - Bindings for Go and Python that install without a Rust toolchain.
 - Support for Linux (x86_64 and aarch64, with glibc or musl), macOS (arm64), and Windows (x86_64).
 
+## Decode a capture
+
+The `decode` command reads a pcap or pcapng file. It prints one line for each PDU of each protocol layer, up to the MMS PDU. This example uses the [reference capture](testdata/captures/README.md) of the repository:
+
+```bash
+cargo run -p tase2 --features cli -- decode testdata/captures/wireshark-wiki/mms.pcap.gz
+```
+
+These are the first lines of the output:
+
+```text
+5 192.0.2.1:1089 > 192.0.2.2:102 COTP CR src-ref=0xb001 dst-ref=0x0000 tpdu-size=1024 calling-tsel=0001 called-tsel=0002
+8 192.0.2.2:102 > 192.0.2.1:1089 COTP CC src-ref=0x1802 dst-ref=0xb001 tpdu-size=1024
+11 192.0.2.1:1089 > 192.0.2.2:102 COTP DT eot=1 len=190
+11 192.0.2.1:1089 > 192.0.2.2:102 SES CONNECT version=2 calling-ssel=0001 called-ssel=0002 user-data=166
+11 192.0.2.1:1089 > 192.0.2.2:102 PRES CP calling-psel=00000001 called-psel=00000002 contexts=1:2.2.1.0.1,3:1.0.9506.2.1
+11 192.0.2.1:1089 > 192.0.2.2:102 ACSE AARQ context=1.0.9506.1.1 called=1.1.2/2 calling=1.1.1/1
+11 192.0.2.1:1089 > 192.0.2.2:102 MMS initiate-request len=39
+```
+
+The example shows the documentation addresses `192.0.2.1` and `192.0.2.2` in place of the two addresses of the capture.
+
+To see the flags and the exit codes, add `--help` after `decode`.
+
 ## Documentation
 
 The documentation is in [`docs/`](docs/). [`docs/design.md`](docs/design.md) describes the design, [`docs/decisions.md`](docs/decisions.md) records the decisions behind it, and [`docs/research/`](docs/research/) holds the research with its sources.

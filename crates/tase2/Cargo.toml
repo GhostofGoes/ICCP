@@ -17,9 +17,14 @@ all-features = true
 
 [features]
 default = []
-cli = ["dep:etherparse", "dep:flate2", "dep:pcap-file"]
+cli = ["dep:clap", "dep:etherparse", "dep:flate2", "dep:pcap-file"]
+
+[[bin]]
+name = "tase2"
+required-features = ["cli"]
 
 [dependencies]
+clap = { version = "4.6", default-features = false, features = ["derive", "error-context", "help", "std", "usage"], optional = true }
 etherparse = { version = "0.21", default-features = false, optional = true }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
 pcap-file = { version = "3", optional = true }

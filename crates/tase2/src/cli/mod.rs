@@ -5,3 +5,4 @@
 //! Not part of the public API, and with no SemVer guarantee.
 
 pub mod capture;
+pub mod decode;

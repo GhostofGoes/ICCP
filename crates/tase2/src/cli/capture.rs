@@ -76,7 +76,7 @@ const PCAP_MAGICS: [[u8; 4]; 4] = [
     [0x4D, 0x3C, 0xB2, 0xA1],
 ];
 
-/// The reason why a capture file cannot be read.
+/// The reason why the program cannot read a capture file or write its output.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CaptureError {
@@ -86,6 +86,9 @@ pub enum CaptureError {
     /// The data is not a capture that the reader accepts.
     #[error("not a valid capture file: {0}")]
     Format(String),
+    /// The output gave an error. The reader itself never returns this.
+    #[error("cannot write the output: {0}")]
+    Output(#[source] io::Error),
 }
 
 /// The payload of one TCP segment.
