@@ -82,6 +82,7 @@ pub enum DecodeErrorKind {
 /// An error of a decoder, with the layer and the position that caused it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Error)]
 #[error("{layer} error at offset {offset}: {kind}")]
+#[non_exhaustive]
 pub struct DecodeError {
     /// The reason.
     pub kind: DecodeErrorKind,

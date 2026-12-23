@@ -29,6 +29,14 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Limits {
+    /// Makes the default limits. A constant can use this function, but not [`Default`].
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             max_tpkt_len: 65_535,
             max_ber_depth: 32,
@@ -38,9 +46,7 @@ impl Default for Limits {
             max_presentation_contexts: 64,
         }
     }
-}
 
-impl Limits {
     /// Sets the maximum number of BER elements from the negotiated PDU size, in octets.
     ///
     /// An element has at least two octets, so a PDU has at most `pdu_size / 2` elements.
@@ -115,6 +121,14 @@ mod tests {
             Limits::default().with_pdu_size(8_000).max_ber_elements,
             4_000
         );
+    }
+
+    #[test]
+    fn a_constant_can_hold_the_default_limits() {
+        const DEFAULT: Limits = Limits::new();
+        const FEW_CONTEXTS: Limits = Limits::new().with_max_presentation_contexts(2);
+        assert_eq!(DEFAULT, Limits::default());
+        assert_eq!(FEW_CONTEXTS.max_presentation_contexts, 2);
     }
 
     #[test]
