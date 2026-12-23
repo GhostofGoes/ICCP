@@ -155,6 +155,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// - [`DecodeErrorKind::ElementLimit`] if the readers of this PDU have already read
     ///   [`Limits::max_ber_elements`] elements, or if the scan work goes over its limit. See
     ///   [`Budget`]. The scan work of a failed call also counts.
+    #[inline]
     pub fn read(&mut self) -> Result<Tlv<'a>, DecodeError> {
         let (tag, length, body) = self.header()?;
         let elements_left = self
@@ -206,6 +207,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     /// Decodes the tag of the next element. Returns the tag and the octets after it.
+    #[inline]
     fn tag(&self) -> Result<(Tag, &'a [u8]), DecodeError> {
         let (tag, used) = Tag::decode(self.rest).map_err(|kind| self.error(kind))?;
         if tag.class == Class::Universal && tag.number == 0 {
@@ -216,6 +218,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     /// Decodes the tag and the length of the next element. Returns them and the octets after them.
+    #[inline]
     fn header(&self) -> Result<(Tag, Length, &'a [u8]), DecodeError> {
         let (tag, after_tag) = self.tag()?;
         let (length, used) = Length::decode(after_tag).map_err(|kind| self.error(kind))?;

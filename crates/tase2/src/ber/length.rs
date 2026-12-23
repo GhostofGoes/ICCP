@@ -34,6 +34,7 @@ impl Length {
     /// - [`DecodeErrorKind::Truncated`] if the input ends before the end of the length.
     /// - [`DecodeErrorKind::InvalidLength`] if the first octet is the reserved value `0xFF`, if it
     ///   announces more than four octets, or if the length does not fit in a `usize`.
+    #[inline]
     pub fn decode(input: &[u8]) -> Result<(Self, usize), DecodeErrorKind> {
         let (&first, rest) = input.split_first().ok_or(DecodeErrorKind::Truncated)?;
         if first < 0x80 {
