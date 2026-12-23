@@ -52,7 +52,8 @@ pub enum DecodeErrorKind {
     /// A length is malformed, is out of its range, or does not agree with the data.
     #[error("invalid length")]
     InvalidLength,
-    /// A field has a value that is not permitted.
+    /// A field has a value that is not permitted, a required field is missing, or a field occurs
+    /// more than one time. The documentation of each decoder gives all cases.
     #[error("invalid value")]
     InvalidValue,
     /// The type of the PDU is not known.
@@ -67,7 +68,9 @@ pub enum DecodeErrorKind {
     #[error("number of elements is over the limit")]
     ElementLimit,
     /// A size or a count is over its limit in [`Limits`](crate::limits::Limits), or there is no
-    /// memory for the data.
+    /// memory for the data. A TPKT above
+    /// [`Limits::max_tpkt_len`](crate::limits::Limits::max_tpkt_len) gives
+    /// [`InvalidLength`](Self::InvalidLength) instead.
     #[error("size is over the limit")]
     SizeLimit,
     /// The data has more fragments than

@@ -53,7 +53,7 @@ struct DecodeArgs {
     /// The TCP port of the connections
     #[arg(long, default_value_t = DecodeOptions::default().port)]
     port: u16,
-    /// Reject the known deviations of real peers, which are NOTE lines without this flag
+    /// Reject each known deviation, which is a NOTE line without this flag
     #[arg(long)]
     strict: bool,
     /// Continue with a guess when the start of the next frame is not known

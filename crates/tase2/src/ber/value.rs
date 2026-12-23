@@ -13,7 +13,7 @@ const MAX_INTEGER_OCTETS: usize = 8;
 /// Decodes the content of an integer.
 ///
 /// The content is a big-endian two's complement value of 1 to 8 octets. An encoding that is not
-/// minimal is valid, because some peers send integers with a fixed width.
+/// minimal is valid, because one project reports a peer that sends such integers.
 ///
 /// # Errors
 ///

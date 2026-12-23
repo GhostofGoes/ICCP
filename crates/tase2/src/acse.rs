@@ -56,7 +56,7 @@
 //! - The fields of an APDU have the order of their definition. This is not always the order of the
 //!   tag numbers. A field that comes after a later one, or after an equal one, is the deviation
 //!   [`Deviation::FieldOrder`]. An unknown field has no position in this order.
-//! - An `EXTERNAL` has a fixed order of fields. A wrong order there is
+//! - An `EXTERNAL` has a fixed order of fields. A wrong order or an unknown field there is
 //!   [`DecodeErrorKind::InvalidTag`] in both modes.
 //! - The user information of an APDU holds at most one value. X.227 permits more of them.
 //! - The decoder does not judge the values, for example the protocol version, the context name, a

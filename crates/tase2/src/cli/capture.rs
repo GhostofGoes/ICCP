@@ -243,7 +243,7 @@ pub(crate) struct Capture {
 ///
 /// The function returns each payload, so it holds the capture in memory. For a large capture, it
 /// uses at most about three times the length of the capture data (a measured factor of 2.9). The
-/// limit of 1 GiB for that data bounds this part. Each connection also adds up to about 1 KB, so a
+/// limit of 1 GiB for that data bounds this part. Each connection also adds up to about 2 KB, so a
 /// capture of many short connections has a larger factor. The limit on connections bounds that
 /// part.
 ///

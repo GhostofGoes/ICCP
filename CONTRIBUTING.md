@@ -131,7 +131,7 @@ Run one target from the root of the repository:
 make fuzz TARGET=acse SECONDS=60
 ```
 
-If cargo-fuzz is missing, the command prints how to install it. rustup installs the nightly version in [`fuzz/rust-toolchain.toml`](fuzz/rust-toolchain.toml) on the first run. No other command of the repository needs that version.
+If cargo-fuzz is missing, the command prints how to install it. rustup installs the nightly version in [`fuzz/rust-toolchain.toml`](fuzz/rust-toolchain.toml) on the first run. Only `cargo fmt` in `fuzz/` also needs that version.
 
 - The names of the targets are in [`fuzz/Cargo.toml`](fuzz/Cargo.toml). The comment at the top of each target describes its input.
 - libFuzzer starts from the files in `fuzz/seeds/`, and it writes new inputs to `fuzz/corpus/`. Git ignores the corpus.

@@ -169,6 +169,7 @@ The decoders of milestone 1 have these limits on purpose. Some of them reject in
 - A selector or a bit string in a BER field has the primitive form only.
 - A constructed string has primitive parts only.
 - An object identifier with an arc above 64 bits is an error.
+- The COTP decoder does not support the TPDU error (ER), which X.224 permits in class 0. Both modes reject it as an unknown PDU.
 - The session decoder does not support segments of the session layer, or a GIVE TOKENS SPDU with a parameter.
 - The presentation decoders support neither the simple encoding of user data nor its bare form, which is a value with no element around it. The user data of a CP with no context definition list has the simple encoding, so `decode_cp` rejects that CP.
 - The user information of an ACSE APDU holds at most one `EXTERNAL`.
@@ -176,6 +177,7 @@ The decoders of milestone 1 have these limits on purpose. Some of them reject in
 - After a gap that it cannot place, the dissector does not guess where a frame starts. It stops for that side until the program calls `resync`.
 - The presentation context map comes only from the first TSDU of the caller, which is the side that opens the connection. Each loss on that side ends the use of the map.
 - The capture reader holds the capture in memory, with limits of 1 GiB of capture data and 65,536 connections.
+- The capture reader uses only packets with the link type Ethernet. The `decode` command reports the count of the other packets.
 - Without the flag `--resync`, the `decode` command does not decode a connection whose start is not in the capture. It also does not decode a side after a lost framing.
 
 Two rules of the modes need a statement:

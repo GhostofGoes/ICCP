@@ -48,9 +48,10 @@
 //!
 //! - The octets of each side start at the first octet of that side on the transport connection. A
 //!   program that starts later calls [`Dissector::resync`] for that side before its first
-//!   [`Dissector::push`], and the octets that follow must start a frame. The dissector then drops
-//!   the TPDUs up to and including the next EOT mark. If the side is the caller, no CP gives the
-//!   identifiers of the presentation contexts, and the usual ones apply.
+//!   [`Dissector::push`], and the octets that follow must start a frame. The dissector then gives
+//!   only the [`Event::Tpdu`] for each data TPDU up to and including the next one with the EOT
+//!   mark. If the side is the caller, no CP gives the identifiers of the presentation contexts, and
+//!   the usual ones apply.
 //! - Each other call of [`Dissector::resync`] is also at the start of a frame. The dissector cannot
 //!   examine that position.
 //! - The calls for the two sides have the order of the octets on the connection. The dissector
@@ -81,9 +82,9 @@
 //!
 //! To find the end of a dropped TSDU, the dissector uses the EOT mark of the dropped frame. It
 //! cannot use the mark if the call with the error, or the octets before a gap, end before the mark.
-//! The same applies to a data TPDU with a wrong header. The dissector then also drops the TPDUs up
-//! to and including the next EOT mark. One complete TSDU can thus be lost with no error: it gives
-//! only the [`Event::Tpdu`] of each of its TPDUs. This is on purpose, so that the end of a dropped
+//! The same applies to a data TPDU with a wrong header. The dissector then gives only the
+//! [`Event::Tpdu`] for each data TPDU up to and including the next one with the EOT mark. One
+//! complete TSDU can thus be lost with no error. This is on purpose, so that the end of a dropped
 //! TSDU never comes out as a full one.
 //!
 //! # From a TSDU to events
@@ -225,8 +226,9 @@ impl Dissector {
     /// The octets of each side start at the first octet of that side on the transport connection. A
     /// program that starts later calls [`resync`](Self::resync) for that side before its first
     /// [`push`](Self::push), and the octets that follow must start a frame. The dissector then
-    /// drops the TPDUs up to and including the next EOT mark. If the side is the caller, no CP
-    /// gives the identifiers of the presentation contexts, and the usual ones apply.
+    /// gives only the [`Event::Tpdu`] for each data TPDU up to and including the next one with the
+    /// EOT mark. If the side is the caller, no CP gives the identifiers of the presentation
+    /// contexts, and the usual ones apply.
     ///
     /// Without that call, the rest of a TSDU can come out as a full one. A CONNECT in the middle of
     /// an association can then also give wrong identifiers.
@@ -342,9 +344,8 @@ impl Dissector {
     ///
     /// The octets of each side start at the first octet of that side on the transport connection. A
     /// program that starts later calls this function for that side before its first
-    /// [`push`](Self::push), and the octets that follow must start a frame. The dissector then
-    /// drops the TPDUs up to and including the next EOT mark. If the side is the caller, no CP
-    /// gives the identifiers of the presentation contexts, and the usual ones apply.
+    /// [`push`](Self::push), and the octets that follow must start a frame. If the side is the
+    /// caller, no CP gives the identifiers of the presentation contexts, and the usual ones apply.
     pub fn resync(&mut self, side: Side) {
         let (stream, contexts) = self.parts_mut(side);
         stream.restart(contexts);

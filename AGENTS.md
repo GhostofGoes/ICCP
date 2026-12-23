@@ -38,7 +38,7 @@ Milestone 1 of the [plans](docs/plans/README.md) is complete: the `tase2` crate 
 - The status of a `Deviation` is in `docs/evidence.md` and in the documentation of its module in `crates/tase2/src/`. A new variant needs a row in `docs/evidence.md`.
 - The list of supported platforms is in `README.md`, `.cargo/deny.toml`, and the test matrix in `.github/workflows/ci.yml`.
 - The commit types are in `prek.toml`, `.github/workflows/commits.yml`, `CONTRIBUTING.md`, and the parsers of `releasaurus.toml`.
-- The crates of the workspace are in `crates/` and in the `sub_packages` list of `releasaurus.toml`. The `tase2` crate is not in the list, because the package has the same name.
+- The crates of the workspace are in `crates/`. Each one except `tase2` must also be in the `sub_packages` key of `releasaurus.toml`. The file does not have that key now, because `tase2` is the only crate and the package has the same name.
 - The Go version is in `go/go.mod`, `prek.toml`, `go/prek.toml`, `go/Makefile`, and `.devcontainer/devcontainer.json`. It is also in `CONTRIBUTING.md`, `docs/design.md`, and `GO_VERSION` in `ci.yml` and `lint.yml`. A new minimum also needs a new row in `docs/decisions.md`.
 - The golangci-lint version is in `go/prek.toml` and `go/Makefile`.
 - A new job in `ci.yml` must also be in the `needs` list of `ci-ok`.

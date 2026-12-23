@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The decoder modes, and the deviations of real peers from the standard.
+//! The decoder modes, and the known deviations that they treat differently.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -15,13 +15,14 @@ use crate::limits::Limits;
     reason = "the design has exactly two decoder modes"
 )]
 pub enum Mode {
-    /// Rejects input that a conformant encoder never sends.
+    /// Rejects each [`Deviation`]. It does not find each input that a conformant encoder never
+    /// sends.
     Strict,
-    /// Accepts the known deviations of real peers, and reports each one.
+    /// Accepts each [`Deviation`], and reports it.
     Tolerant,
 }
 
-/// A known deviation of a real peer.
+/// A known deviation. The strict mode rejects it, and the tolerant mode accepts it and reports it.
 ///
 /// The [evidence register][evidence] has a row for the fact behind each deviation, with a status
 /// and the sources. It also says which deviations a source shows at a peer.

@@ -1440,6 +1440,8 @@ The code differs from the task text above in the points of this table. The task 
 |---|---|---|
 | 1 | `make package` gives `--allow-dirty` to `cargo package` | `make all` runs before the commit, and `cargo package` rejects changed files without that flag |
 | 1 | The hook `tombi-format` excludes `Cargo.lock` | Cargo writes that file with its own indentation, and it undoes the format |
+| 1 | `Limits` has the constant function `new`, and `DecodeError` is `#[non_exhaustive]` | A constant can hold limits, and a new field is not a breaking change |
+| 1 | `make lint` also runs `cargo lint-core` | `make all` then finds a warning in the build with no features |
 | 3 | `Tlv` has a fifth public field, `content_offset` | A nested reader needs the start of the content, and a length that is not in its shortest form hides it |
 | 3 | `Tlv` is `#[non_exhaustive]` | A new field is then not a breaking change |
 | 3 | The universal tag 0 gives `InvalidTag`, except in the two octets that end an indefinite element | BER reserves this tag number, and the task text names no result for it |
@@ -1450,6 +1452,7 @@ The code differs from the task text above in the points of this table. The task 
 | 4 | `string_parts` accepts one level of parts. A constructed part gives `InvalidTag` | No known peer nests constructed strings |
 | 4 | `decode_integer` accepts an encoding that is not in its shortest form, with no deviation | A peer can send such an integer, and the function has no decoder context for a report |
 | 5 | `EncodeError` has a fourth variant, `InvalidValue` | `ValueTooLarge` does not describe an object identifier with one arc |
+| 5 | The writer gives `InvalidValue` for the universal tag 0 | The reader rejects an element with this tag |
 | 7 to 11 | The encoder of each layer writes all of its octets or none | Each layer then has the contract of the BER writer |
 | 7 | In a CC, a parameter that X.224 does not define for it is the new deviation `CotpUnknownParameter`. The strict mode rejects it, and the tolerant mode skips it and reports it. In a CR, both modes skip it with no report. The test `applies_the_two_modes` uses a CR for it | X.224 tells a receiver to ignore an undefined parameter in a CR only |
 | 7 | A repeated parameter is the new deviation `CotpDuplicateParameter`, and the last value applies | X.224 tells a receiver to use the last value |
@@ -1480,6 +1483,7 @@ The code differs from the task text above in the points of this table. The task 
 | 12 | `resync` states that the next octets start a frame. A program that starts after the first octet of a side calls it first | A passive reader cannot know its position in the stream |
 | 12 | The EOT mark of a rejected TPDU counts only with the header `02 F0` | Peers differ on such TPDUs, so the dissector takes the safe result |
 | 12 | Only the first TSDU of the caller gives the presentation contexts. A loss on that side, a later CONNECT of the caller, and the end of the session connection end their use | Octets of one peer must not change the meaning of the octets of the other, and a second session connection can have other contexts |
+| 12 | A REFUSE gives a CPR only with the reason 2. With each other reason, it gives no event above the SPDU | X.225 permits user data of the peer only after the reason 2 |
 | 13 | `Segment` has the count `missing` in place of the flag `gap` | The dissector needs the exact count |
 | 13 | `Connection` has the field `starts_at_syn` | The `decode` command does not decode a connection whose start is not in the capture |
 | 13 | With no SYN in the capture, the sender of a SYN ACK is the called side | Only the called side sends a SYN ACK |
@@ -1498,6 +1502,12 @@ The code differs from the task text above in the points of this table. The task 
 | 14 | The line `PARTIAL` reports a frame or a TSDU that is not complete at the end of a side | A capture that ends in the middle of a PDU otherwise looks complete |
 | 14 | The `LOST` line of a side with no framing has another text with `--resync` | A later `RESYNC` line can follow it |
 | 14 | An error of the arguments shows each control character of an argument in its escaped form | The name of a file can have an escape sequence |
+| 14 | If the reader of the output closes it, the program stops with no message and the exit code 0 | A pipe to `head` is then quiet |
+| 15 | The `presentation` target reads a second octet, which selects the decoder | The module has five decoders |
+| 15 | An eighth target, `capture`, gives a capture file to the function behind the `decode` command. The fuzz project uses the feature `cli` for it | The capture reader has a state machine for each TCP side, and the file is not trusted |
+| 15 | The `dissect` target calls `resync` for a side that lost its framing | It otherwise drops the octets after the loss |
+| 15 | The Fuzz workflow denies the compiler warnings of the targets | `cargo lint` does not examine the fuzz project |
+| 15 | The `rust-toolchain` entry of `dependabot.yml` does not have `/fuzz` | Dependabot has no release date for a toolchain, so it proposes the newest nightly, and the cooldown has no effect |
 | 15 | The `dissect` target reads a third octet, which selects one gap | The fuzzing then also covers `gap` |
 | 15 | `dissect` has a second seed, which starts at the CONNECT | The chunks of the first seed do not agree with its frames, so that seed reaches only the CR and the CC |
 | 15 | `make fuzz` also gives `-timeout=10` | A decoder that hangs then counts as a crash |

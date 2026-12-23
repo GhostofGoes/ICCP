@@ -52,7 +52,8 @@
 //!   tells a receiver to ignore it. The exception is an item of the context definition list, where
 //!   such a field is [`DecodeErrorKind::InvalidTag`]. In each other PPDU, X.226 6.4.4.3 makes an
 //!   unknown field an error. It is the deviation [`Deviation::UnknownField`], and the tolerant mode
-//!   skips the field.
+//!   skips the field. In an item of the user data of each PPDU, such a field is
+//!   [`DecodeErrorKind::InvalidTag`] in both modes.
 //! - A sequence of fields with context tags has the ascending order of the tag numbers, with the
 //!   user data last. A field that comes after a later one, or after an equal one, is the deviation
 //!   [`Deviation::FieldOrder`]. An unknown field, and a field that the decoder skips in a CP, have
@@ -63,6 +64,13 @@
 //!   context, or a result.
 //!
 //! The tolerant mode can report a deviation and then return an error.
+//!
+//! # Limits of the encoders
+//!
+//! [`wrap_user_data`] writes user data with one presentation data value (PDV), which is a single
+//! ASN.1 value. No function of this module makes user data with more than one PDV, or a PDV with
+//! another form or a transfer syntax name. [`decode_user_data`] reads all of these. The encoders of
+//! the PPDUs copy the user data that they get.
 //!
 //! # Errors of the decoders
 //!

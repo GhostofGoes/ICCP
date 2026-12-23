@@ -13,7 +13,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Limits {
-    /// The maximum length of a TPKT, in octets, with its header.
+    /// The maximum length of a TPKT, in octets, with its header. A TPKT has at least 7 octets, so a
+    /// value below 7 rejects each one.
     pub max_tpkt_len: u16,
     /// The maximum nesting depth of BER elements.
     pub max_ber_depth: u8,
@@ -50,6 +51,10 @@ impl Limits {
     /// Sets the maximum number of BER elements from the negotiated PDU size, in octets.
     ///
     /// An element has at least two octets, so a PDU has at most `pdu_size / 2` elements.
+    ///
+    /// The limit also applies to each PDU of the presentation layer and of ACSE, and the negotiated
+    /// size does not count their elements. A very small size, for example 8 octets, can therefore
+    /// reject a correct PDU.
     #[must_use]
     pub const fn with_pdu_size(self, pdu_size: u32) -> Self {
         self.with_max_ber_elements(pdu_size / 2)
