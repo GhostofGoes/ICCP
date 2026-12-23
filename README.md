@@ -39,7 +39,7 @@ These are the first lines of the output:
 
 The example shows the documentation addresses `192.0.2.1` and `192.0.2.2` in place of the two addresses of the capture.
 
-The command uses only packets with the link type Ethernet. If it cannot use the full capture, it prints the lines of the part that it can use. It then writes a message to the standard error stream, and the exit code is 2. A file that is cut exactly between two packets has no sign of the cut, so the command does not report it.
+The command uses only TCP packets over IPv4 or IPv6 with the link type Ethernet. For a cut file, a damaged record, or packets with another link type, it first prints the lines that it can. It then writes a message to the standard error stream, and the exit code is 2. It skips an IP fragment and a packet whose TCP header is not complete, with no message. A file that is cut exactly between two packets has no sign of the cut, so the command does not report it.
 
 To see the flags and the exit codes, add `--help` after `decode`.
 

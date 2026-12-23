@@ -123,7 +123,7 @@ The `rust-version` field in `Cargo.toml` is the oldest Rust version that the pro
 
 ## Fuzzing
 
-The folder [`fuzz/`](fuzz/) has the [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) targets: one for the BER reader, one for each protocol layer, one for the dissector, and one for the capture reader of the `decode` command. A target gives generated input to a decoder. A panic, an overflow, an endless loop, or too much memory is a failure. The targets of the layers also check that a decoded PDU encodes, and that the result decodes to the same value. cargo-fuzz works on Linux and macOS, and it needs a C++ compiler.
+The folder [`fuzz/`](fuzz/) has the [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) targets. The BER reader, each protocol layer, the dissector, and the capture reader of the `decode` command have one target each. A target gives generated input to a decoder. A panic, an overflow, an endless loop, or too much memory is a failure. The targets of the layers also check that a decoded PDU encodes, and that the result decodes to the same value. cargo-fuzz works on Linux and macOS, and it needs a C++ compiler.
 
 Run one target from the root of the repository:
 
