@@ -4,7 +4,7 @@ Instructions for AI agents that change this repository. [CONTRIBUTING.md](CONTRI
 
 ## Status
 
-Milestone 1 of the [plans](docs/plans/README.md) is complete: the `tase2` crate decodes and encodes the five layers below MMS. [`docs/design.md`](docs/design.md) is the design, and [`docs/decisions.md`](docs/decisions.md) records the decisions of the maintainer. If neither file covers a point, do not settle the point in code or configuration without the maintainer's approval.
+Milestone 1 of the [plans](docs/plans/README.md) is complete: the `tase2` crate decodes and encodes the five layers below MMS. Part A of milestone 2 is also complete: the crate decodes and encodes the MMS PDUs. It has no association and no network I/O yet. [`docs/design.md`](docs/design.md) is the design, and [`docs/decisions.md`](docs/decisions.md) records the decisions of the maintainer. If neither file covers a point, do not settle the point in code or configuration without the maintainer's approval.
 
 `go/doc.go` is a placeholder package for the Go tools.
 

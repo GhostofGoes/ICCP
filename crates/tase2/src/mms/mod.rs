@@ -129,8 +129,10 @@
 //!   description, a scattered access, the action result of an event, or the service-specific
 //!   information of an error. They give the octets of such a part, which must be a series of
 //!   complete BER elements at each level.
-//! - The nesting of types has no limit of its own, and [`Limits::max_ber_depth`] bounds it. With
-//!   the default limits, at most seven structures can be around a type that holds no other type.
+//! - The nesting of types has no limit of its own, and [`Limits::max_ber_depth`] bounds it. By
+//!   default, a type in a PDU can have seven nested structures around a type with a primitive
+//!   encoding, for example a boolean. Around a floating-point type, an array of booleans, or the
+//!   name of a type, the maximum is six.
 //! - The decoders do not judge the other values, for example the characters of a string, the time
 //!   of day in a binary time, the size in a type, or the version of MMS.
 //!

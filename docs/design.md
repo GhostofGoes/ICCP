@@ -187,6 +187,19 @@ Two rules of the modes need a statement:
 
 Part 702 of IEC 60870-6 asks the presentation layer for three things (notes 12 and 14). They are default context negotiation, a default context name, and the simple encoding of user data. Milestone 1 decodes the default context name. It supports neither the negotiation nor the simple encoding.
 
+### Limits of the MMS decoder
+
+The MMS decoder has these limits on purpose:
+
+- It does not decode the modifiers of a request, an alternate access, a variable description, or a scattered access. The same applies to the service-specific information of an error and to the action result of an event. The decoder gives the octets of such a part, which must be a series of complete BER elements.
+- A service that the section [MMS](#mms) does not list is an element with its tag, for example Status. The detail that can follow a service has the same form.
+- A string has the primitive form only. The decoder does not examine the characters of a string that is not an identifier.
+- The sources have two layouts for the condition name of an event notification (note 20). The decoder accepts both, and its result records the layout. The sources also disagree on the action result, which is one of the parts that the decoder does not decode.
+- An invoke ID and a modifier position have at most 32 bits, so the largest value is 4,294,967,295. A larger value is an error in both modes. The sources disagree on the largest invoke ID, and note 20 gives no largest modifier position.
+- Data has at most 16 levels by default, and `max_mms_data_depth` changes this limit. A value that is not inside another value has the level 1.
+- One data value has at most 1,048,576 octets of content by default, and `max_mms_value_len` changes this limit. It does not apply to a structure or an array, only to the values in them.
+- The nesting of types has no limit of its own, and `max_ber_depth` bounds it. Each structure type uses four levels of BER. By default, a type in an MMS PDU can have seven nested structures around a type with a primitive encoding, for example a boolean. Around a floating-point type, an array of booleans, or the name of a type, the maximum is six.
+
 ### Lower layers
 
 The lower layers implement the subset that note 02, section 1, lists:

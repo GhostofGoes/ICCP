@@ -3,7 +3,7 @@
 `tase2` is an open-source Rust implementation of ICCP, the Inter-Control Center Communications Protocol (IEC 60870-6, also known as TASE.2). Electric utilities use this protocol to exchange real-time data between control centers.
 
 > [!NOTE]
-> [Milestone 1 of 7](docs/plans/README.md) is complete. The crate decodes and encodes the layers below MMS: TPKT, COTP, ISO Session, ISO Presentation, and ACSE. The `decode` command prints the PDUs of a capture file. The project has no MMS decoding, no association, and no network I/O yet.
+> [Milestone 1 of 7](docs/plans/README.md) is complete. The crate decodes and encodes the layers below MMS: TPKT, COTP, ISO Session, ISO Presentation, and ACSE. It also decodes and encodes the MMS PDUs with the services that TASE.2 Blocks 1 to 5 use. The `decode` command prints the PDUs of a capture file. The project has no association and no network I/O yet.
 
 ## Goals
 

@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to tase2! This guide explains how to set up the project and submit a change.
 
-The project is in early development, and the first of seven milestones is complete. Read the [Contribution Policy](#contribution-policy) before you write code.
+The project is in early development, and the first of seven milestones is complete. The crate decodes the layers up to MMS, and it has no association and no network I/O yet. Read the [Contribution Policy](#contribution-policy) before you write code.
 
 When you take part, you agree to follow the [Code of Conduct](.github/CODE_OF_CONDUCT.md). To report a security problem, do not open an issue. Follow [SECURITY.md](.github/SECURITY.md).
 

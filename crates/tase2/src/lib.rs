@@ -6,8 +6,9 @@
 //! start no task. The crate is `no_std` and needs `alloc`.
 //!
 //! The crate decodes and encodes the five layers below MMS. The module [`mms`] decodes and encodes
-//! the MMS PDUs with the services that TASE.2 Blocks 1 to 5 use. It gives each other service as
-//! octets. The crate has no association and no network I/O.
+//! the MMS PDUs with the services that TASE.2 Blocks 1 to 5 use. This includes the names, the data
+//! values, the types, and the variable accesses in these PDUs. The module gives each other service
+//! as octets. The crate has no association and no network I/O yet.
 //!
 //! # Layers
 //!
@@ -18,6 +19,7 @@
 //! | [`session`] | The session layer | ITU-T X.225 |
 //! | [`presentation`] | The presentation layer | ITU-T X.226 |
 //! | [`acse`] | ACSE, the association control | ITU-T X.227 |
+//! | [`mms`] | MMS, the services that read, write, and report variables | ISO 9506 |
 //!
 //! The module [`ber`] has the codec (ITU-T X.690) that the presentation layer, ACSE, and MMS use.
 //! The module [`dissect`] joins the layers for one TCP connection, up to the MMS PDUs. Its
@@ -94,6 +96,43 @@
 //!     ]
 //! );
 //! # Ok::<(), tase2::error::EncodeError>(())
+//! ```
+//!
+//! # Decode an MMS PDU
+//!
+//! This example decodes an information report. The report names a list of variables, and it has the
+//! code of a failure and a boolean value:
+//!
+//! ```
+//! use tase2::dialect::{DecodeCtx, Discard, Mode};
+//! use tase2::limits::Limits;
+//! use tase2::mms::data::Data;
+//! use tase2::mms::name::{Identifier, ObjectName};
+//! use tase2::mms::service::UnconfirmedService;
+//! use tase2::mms::variable::{AccessResult, DataAccessError, VariableAccess};
+//! use tase2::mms::{self, Pdu};
+//!
+//! let octets = b"\xA3\x17\xA0\x15\xA1\x0B\xA1\x09\x1A\x04TEST\x1A\x01A\
+//!     \xA0\x06\x80\x01\x0A\x83\x01\x00";
+//! let (limits, mut sink) = (Limits::default(), Discard);
+//! let mut ctx = DecodeCtx::new(Mode::Tolerant, &limits, &mut sink);
+//! let Pdu::Unconfirmed(pdu) = mms::decode(octets, &mut ctx)? else {
+//!     return Err("the PDU is not unconfirmed".into());
+//! };
+//! let UnconfirmedService::InformationReport(report) = pdu.service else {
+//!     return Err("the service is not an information report".into());
+//! };
+//!
+//! let list = ObjectName::DomainSpecific {
+//!     domain: Identifier::from_bytes(b"TEST"),
+//!     item: Identifier::from_bytes(b"A"),
+//! };
+//! assert_eq!(report.access, VariableAccess::ListName(list));
+//! assert!(report.results.iter().eq([
+//!     AccessResult::Failure(DataAccessError::OBJECT_NON_EXISTENT),
+//!     AccessResult::Success(Data::Boolean(false)),
+//! ]));
+//! # Ok::<(), Box<dyn core::error::Error>>(())
 //! ```
 //!
 //! # Features

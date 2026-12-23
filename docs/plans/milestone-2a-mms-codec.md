@@ -992,3 +992,36 @@ Rules:
 - [ ] Step 1: Write the documents.
 - [ ] Step 2: Run `make all`. Expected: it passes.
 - [ ] Step 3: Commit: `docs: add the MMS facts to the evidence register and update the status`.
+
+## Changes during execution
+
+The code differs from the task text above in the points of this table. The task text stays as it was. For a wire fact, [`docs/evidence.md`](../evidence.md) has the status and the sources.
+
+| Task | Difference | Reason |
+|---|---|---|
+| 1, and 3 to 7 | In a sequence whose fields each have their own tag, a repeated field is also in a wrong order. The strict mode therefore gives `Rejected` with `FieldOrder`. The tolerant mode reports `FieldOrder`, and a field that the decoder reads then gives `InvalidValue`. A positional sequence reports no `FieldOrder` | The two decoders of milestone 1 have this behavior, and the shared field reader keeps it |
+| 1 | The field reader has a second function, `read_fields_with`. It also gives each field to a function of the caller, before the rules of the layout | The presentation decoders reject the simple encoding of user data, and the error must come at its place between the fields |
+| 2 | The new test module `mms/testutil.rs` has the helpers that the tests of the MMS modules share | Each module otherwise has a copy of them |
+| 2 | `Data::encode` gives `ValueTooLarge` for a UTC time whose fraction has more than 24 bits | The field has three octets, and the task text names no result for a larger value |
+| 3 | An element with an explicit tag that holds no element, or more than one, gives `InvalidValue` | The ACSE decoder has the same rule, and the task text names no result |
+| 3 and 5 | After an unknown element, an alternate access or a detail is also `UnknownField` | The decoder reads these optional fields by their position, and the task text names no result |
+| 3, 4, 5, and 7 | In a part that is not decoded, the decoder also examines the elements inside each constructed element | Each nested element then counts for the BER limits, and none of them ends too early |
+| 3 and 10 | Seven nested structures are the maximum in an MMS PDU only around a type with a primitive encoding. Around a floating-point type, an array of booleans, or the name of a type, the maximum is six | These types use more BER levels. A floating-point type is constructed, for example |
+| 4 | `decode_service_error` has the parameters `tlv`, `parent`, and `ctx`, and not a reader alone | The error for a missing error class then has the offset of its element, which is always inside the input |
+| 4 | The private function `error` of `mms/mod.rs` has the new name `mms_error` | This task adds the module `error` |
+| 5 | The content of a constructed `RawElement` must be a series of complete BER elements inside the budget. This applies to a service of `Other` and to the detail | The pattern "Parts that are not decoded" gives this rule for each such part |
+| 5 | `mms/service.rs` has no property test. The property tests of `mms/mod.rs` give whole PDUs to its decoders | A service has no decoder of its own for octets |
+| 6 | At the place of a service, an element can have the number of a decoded service, but the other form. It gives `InvalidTag` in both modes, and not `Other` | A known field with the other form has the same result |
+| 6 | The allocation test has the name `a_report_and_a_read_response_with_800_points_need_no_allocation`. It also counts `Pdu::encode` for the report, and a read response of the same size | A read response can have as many points as a report |
+| 7 | The encoder of a delete request always writes the scope, also the value 0 | By its source code, the server of libiec61850 gives no reply to a request without this field (note 20, section 11) |
+| 7 | `DeleteListRequest` has a second constructor, `with_scope` | The scopes 1, 2, and 3 need no names |
+| 8 | Each of the tests `each_decoder_gets_the_mode_and_the_sink` and `each_decoder_gets_the_limits_of_the_dissector` has two rows for an MMS PDU, and not one | An MMS PDU also comes in the user information of an ACSE APDU, and each of the two places needs the context of the call |
+| 9 | The target has 37 seeds, and some of them hold test vectors of Tasks 2 and 3 | The seeds then have each kind of data, type, and variable |
+| 9 | The second decode can report only deviations that the first decode reported, in the same order | A view keeps its octets, so an unknown field of an item stays in the encoded PDU |
+| 9 | The target also encodes each item that it visits, decodes it again, and compares the two. An object identifier is the exception | `Pdu::encode` copies the octets of a view, so the round trip of the PDU does not run the encoder of an item |
+| 10 | `dissect.rs` has no change | Task 8 wrote its sentences about the decoded MMS PDUs |
+| 10 | The sections "MMS identifiers" and "MMS errors" of the register, from Tasks 2 and 4, are now parts of the section "MMS" | One section then has all the facts of MMS |
+| 10 | In the register, two older rows have a new status. The cancel and conclude PDUs, and the first octets of the error PDUs and the reject, are now `Confirmed`. The octet of a conclude error has its own row, which is `Conflicting` | Note 20 has a second source for these facts, and the client of libiec61850 looks for a different octet |
+| 10 | The row for the format width of a floating-point type is `Conflicting`, and note 20 has the status `Confirmed` | Note 02, section 2.3, records a document that disagrees |
+| 10 | The row for the three strings of an Identify response is `Confirmed`, and note 20 has the status `Conflicting` | The reference capture shows the form of these strings. By the design, a capture of a real product ends a conflict, and note 20 did not use a capture |
+| 10 | The rows for an association-specific name, a name to continue after, and a component are `Conflicting`. The tables of note 20 have the status `Confirmed` | The "M03 caveat" of note 20 names a source with a different form of an identifier. The reference capture does not have these three names |
