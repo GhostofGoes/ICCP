@@ -14,6 +14,7 @@ pub mod acse;
 pub mod ber;
 pub mod cotp;
 pub mod dialect;
+pub mod dissect;
 pub mod error;
 pub mod limits;
 pub mod presentation;

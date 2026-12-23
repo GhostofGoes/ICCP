@@ -70,8 +70,8 @@ pub enum Deviation {
         /// The layer of the PDU.
         layer: Layer,
     },
-    /// The decoder has not seen the negotiation of a presentation context, so it assumes the usual
-    /// meaning of the identifier.
+    /// The decoder has no negotiated meaning for the identifier of a presentation context, so it
+    /// assumes the usual one.
     PresentationContextAssumed {
         /// The identifier of the context.
         id: i64,
@@ -128,7 +128,8 @@ impl fmt::Display for Deviation {
             Self::PresentationContextAssumed { id } => {
                 write!(
                     f,
-                    "negotiation of presentation context {id} is not in the input"
+                    "presentation context {id} has no negotiated meaning, \
+                     so the usual one is assumed"
                 )
             }
         }
@@ -244,6 +245,14 @@ mod tests {
         assert_eq!(
             Deviation::CotpUnknownParameter { code: 0x0A }.to_string(),
             "unknown parameter 0x0A in the COTP connection confirm"
+        );
+    }
+
+    #[test]
+    fn an_assumed_context_has_no_negotiated_meaning() {
+        assert_eq!(
+            Deviation::PresentationContextAssumed { id: 3 }.to_string(),
+            "presentation context 3 has no negotiated meaning, so the usual one is assumed"
         );
     }
 

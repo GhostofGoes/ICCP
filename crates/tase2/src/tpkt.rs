@@ -110,6 +110,19 @@ fn split<'a>(input: &'a [u8], limits: &Limits) -> Result<Frame<'a>, DecodeError>
     })
 }
 
+/// Returns the length of the frame that starts with these octets, with its header. The length can
+/// be above [`Limits::max_tpkt_len`], and the function does not examine the reserved octet.
+///
+/// Returns `None` if the header is not complete, or if it does not show where the next frame
+/// starts.
+pub(crate) fn frame_len(input: &[u8]) -> Option<usize> {
+    let &[VERSION, _, high, low, ..] = input else {
+        return None;
+    };
+    let len = u16::from_be_bytes([high, low]);
+    (len >= MIN_LEN).then_some(usize::from(len))
+}
+
 const fn error(kind: DecodeErrorKind, offset: usize) -> DecodeError {
     DecodeError {
         kind,

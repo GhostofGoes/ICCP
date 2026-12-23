@@ -29,6 +29,7 @@
 //! # Ok::<(), Box<dyn core::error::Error>>(())
 //! ```
 
+use alloc::collections::TryReserveError;
 use alloc::vec::Vec;
 use core::fmt;
 use core::mem;
@@ -40,7 +41,7 @@ use crate::limits::Limits;
 
 const CODE_CR: u8 = 0xE0;
 const CODE_CC: u8 = 0xD0;
-const CODE_DT: u8 = 0xF0;
+pub(crate) const CODE_DT: u8 = 0xF0;
 const CODE_DR: u8 = 0x80;
 
 const PARAMETER_TPDU_SIZE: u8 = 0xC0;
@@ -58,7 +59,7 @@ const MAX_CLASS_0_EXPONENT: u8 = 11;
 const PREFERRED_SIZE_UNIT: u32 = 128;
 
 /// The bit of the third octet of a DT that marks the end of the data.
-const EOT: u8 = 0x80;
+pub(crate) const EOT: u8 = 0x80;
 
 /// A TPDU, the PDU of the transport layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -510,6 +511,9 @@ const fn data_header(eot: bool, sequence: u8) -> [u8; 3] {
 /// state, it is not idle. A caller that continues after an error therefore never gets octets of a
 /// dropped TSDU, unless it calls [`reset`](Self::reset), which ends the state.
 ///
+/// If a data TPDU does not get to the reassembler, call [`tpdu_lost`](Self::tpdu_lost) in its
+/// place.
+///
 /// ```
 /// use tase2::cotp::{Data, Reassembler};
 /// use tase2::limits::Limits;
@@ -535,7 +539,7 @@ enum State {
     Idle,
     /// The buffer holds the start of a TSDU, from this number of TPDUs.
     Joining { fragments: u16 },
-    /// An error dropped the start of a TSDU. Its last TPDU did not arrive yet.
+    /// The start of a TSDU was dropped. Its last TPDU did not arrive yet.
     Discarding,
 }
 
@@ -601,15 +605,7 @@ impl Reassembler {
         if data.eot && fragments == 0 {
             return Ok(Some(data.payload));
         }
-        let capacity = self.buffer.capacity();
-        if len > capacity {
-            // `try_reserve` can double the capacity past the limit.
-            let target = capacity.saturating_mul(2).max(len).min(max_len);
-            self.buffer
-                .try_reserve_exact(target.saturating_sub(self.buffer.len()))
-                .map_err(|_| over_size)?;
-        }
-        self.buffer.extend_from_slice(data.payload);
+        append(&mut self.buffer, data.payload, max_len).map_err(|_| over_size)?;
         if data.eot {
             return Ok(Some(&self.buffer));
         }
@@ -617,6 +613,16 @@ impl Reassembler {
             fragments: fragments.saturating_add(1),
         };
         Ok(None)
+    }
+
+    /// Tells the reassembler that a data TPDU is lost, or that its decoder rejected it.
+    ///
+    /// The function drops the TSDU in progress, because one of its parts is missing. `eot` is the
+    /// EOT mark of the lost TPDU. With the mark, the reassembler is then idle. Without it, the
+    /// reassembler is in the discard state. If the mark is not known, `false` is the safe value: it
+    /// can drop one more TSDU, but the end of a dropped TSDU never comes out as a full one.
+    pub fn tpdu_lost(&mut self, eot: bool) {
+        self.state = if eot { State::Idle } else { State::Discarding };
     }
 
     /// Returns `true` if the next TPDU starts a new TSDU. It is `false` in the discard state.
@@ -632,6 +638,26 @@ impl Reassembler {
     pub fn reset(&mut self) {
         self.state = State::Idle;
     }
+}
+
+/// Adds octets to a buffer. The capacity grows only for octets that arrived.
+///
+/// If the octets fit in `max_len`, the function does not make the capacity larger than `max_len`.
+/// The caller examines that limit. An error adds no octets.
+pub(crate) fn append(
+    buffer: &mut Vec<u8>,
+    octets: &[u8],
+    max_len: usize,
+) -> Result<(), TryReserveError> {
+    let len = buffer.len().saturating_add(octets.len());
+    let capacity = buffer.capacity();
+    if len > capacity {
+        // `try_reserve` can double the capacity past the limit.
+        let target = capacity.saturating_mul(2).min(max_len).max(len);
+        buffer.try_reserve_exact(target.saturating_sub(buffer.len()))?;
+    }
+    buffer.extend_from_slice(octets);
+    Ok(())
 }
 
 /// Shows the state without the octets of the buffer.
@@ -1796,6 +1822,57 @@ mod tests {
         assert!(r.is_idle());
         assert_eq!(r.buffer.capacity(), capacity);
         assert_eq!(join(&mut r, &[&[1, 2], &[3]]), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_lost_tpdu_with_the_eot_mark_leaves_the_reassembler_idle() {
+        let limits = tsdu_limits(100, 3);
+        // The number of TPDUs before the lost one. With zero, the reassembler is idle.
+        for stored in 0..=2 {
+            let mut r = Reassembler::new();
+            for _ in 0..stored {
+                assert_eq!(r.push(&Data::new(false, &[0xEE; 30]), &limits), Ok(None));
+            }
+            let capacity = r.buffer.capacity();
+            r.tpdu_lost(true);
+            assert!(r.is_idle(), "{stored}");
+            assert_eq!(r.buffer.capacity(), capacity);
+            assert_eq!(join(&mut r, &[&[1, 2], &[3]]), [1, 2, 3], "{stored}");
+            assert_eq!(join(&mut r, &[&[4]]), [4], "{stored}");
+        }
+    }
+
+    #[test]
+    fn a_lost_tpdu_without_the_eot_mark_starts_the_discard_state() {
+        let limits = tsdu_limits(100, 3);
+        for stored in 0..=2 {
+            let mut r = Reassembler::new();
+            for _ in 0..stored {
+                assert_eq!(r.push(&Data::new(false, &[0xEE; 30]), &limits), Ok(None));
+            }
+            r.tpdu_lost(false);
+            // These TPDUs are over the fragment limit.
+            for _ in 0..5 {
+                assert!(!r.is_idle(), "{stored}");
+                assert_eq!(r.push(&Data::new(false, &[0xEE]), &limits), Ok(None));
+            }
+            assert_eq!(r.push(&Data::new(true, DATA), &limits), Ok(None));
+            assert!(r.is_idle(), "{stored}");
+            assert_eq!(join(&mut r, &[&[1, 2], &[3]]), [1, 2, 3], "{stored}");
+        }
+    }
+
+    #[test]
+    fn a_lost_tpdu_in_the_discard_state_ends_it_only_with_the_eot_mark() {
+        let limits = Limits::default();
+        let mut r = Reassembler::new();
+        r.tpdu_lost(false);
+        r.tpdu_lost(false);
+        assert!(!r.is_idle());
+        assert_eq!(r.push(&Data::new(false, &[0xEE]), &limits), Ok(None));
+        r.tpdu_lost(true);
+        assert!(r.is_idle());
+        assert_eq!(join(&mut r, &[DATA]), DATA);
     }
 
     #[test]
