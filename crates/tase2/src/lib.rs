@@ -5,9 +5,9 @@
 //! The protocol modules take octets and return values. They read no clock, open no socket, and
 //! start no task. The crate is `no_std` and needs `alloc`.
 //!
-//! The crate decodes and encodes the five layers below MMS. The module [`mms`] has the names and
-//! the data values of MMS, but the crate does not decode an MMS PDU yet. It has no association and
-//! no network I/O.
+//! The crate decodes and encodes the five layers below MMS. The module [`mms`] decodes and encodes
+//! the MMS PDUs, but not the content of a service yet. The crate has no association and no network
+//! I/O.
 //!
 //! # Layers
 //!

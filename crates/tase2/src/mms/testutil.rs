@@ -5,8 +5,11 @@
 use std::fmt::Debug;
 
 use proptest::collection::{SizeRange, vec};
+use proptest::option;
 use proptest::prelude::*;
 
+use super::error::{Reject, ServiceError};
+use super::initiate::Initiate;
 use super::name::{Identifier, ObjectName};
 use super::{DecodeItem, mms_error};
 use crate::ber::{BitString, Budget, Reader, Writer};
@@ -278,4 +281,52 @@ pub(super) fn arb_name() -> impl Strategy<Value = ObjectName<'static>> {
         (arb_identifier(), arb_identifier())
             .prop_map(|(domain, item)| ObjectName::DomainSpecific { domain, item }),
     ]
+}
+
+pub(super) fn arb_error() -> impl Strategy<Value = ServiceError<'static>> {
+    let options = (
+        option::of(arb_integer()),
+        option::of(arb_static(0..=300)),
+        option::of(arb_part()),
+    );
+    (0..=12_u32, arb_integer(), options).prop_map(|(class, code, options)| {
+        let (additional_code, additional_description, service_specific) = options;
+        ServiceError {
+            class,
+            code,
+            additional_code,
+            additional_description,
+            service_specific,
+        }
+    })
+}
+
+pub(super) fn arb_reject() -> impl Strategy<Value = Reject> {
+    (option::of(any::<u32>()), 1..=11_u32, arb_integer()).prop_map(
+        |(original_invoke_id, category, code)| Reject {
+            original_invoke_id,
+            category,
+            code,
+        },
+    )
+}
+
+pub(super) fn arb_initiate() -> impl Strategy<Value = Initiate<'static>> {
+    let options = (option::of(arb_integer()), option::of(arb_integer()));
+    let integers = (arb_integer(), arb_integer(), arb_integer());
+    (options, integers, arb_bits(), arb_bits()).prop_map(
+        |(options, integers, parameter_cbb, services_supported)| {
+            let (local_detail, nesting_level) = options;
+            let (max_outstanding_calling, max_outstanding_called, version) = integers;
+            Initiate {
+                local_detail,
+                max_outstanding_calling,
+                max_outstanding_called,
+                nesting_level,
+                version,
+                parameter_cbb,
+                services_supported,
+            }
+        },
+    )
 }

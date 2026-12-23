@@ -316,7 +316,6 @@ const fn shared_service_name(number: usize) -> Option<&'static str> {
 
 /// Decodes the content of an initiate request or an initiate response. The caller examines the tag,
 /// which is the only difference between the two. `parent` is the reader that returned `tlv`.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 5 uses it"))]
 pub(crate) fn decode_initiate<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
@@ -357,7 +356,6 @@ fn bit_string<'a>(tlv: &Tlv<'a>) -> Result<BitString<'a>, DecodeError> {
 ///
 /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
 /// - [`EncodeError::ValueTooLarge`] if an element has more than `u32::MAX` octets.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 5 uses it"))]
 pub(crate) fn encode_initiate(
     initiate: &Initiate<'_>,
     tag: Tag,
@@ -384,7 +382,6 @@ pub(crate) fn encode_initiate(
 #[cfg(test)]
 mod tests {
     use proptest::collection::vec;
-    use proptest::option;
     use proptest::prelude::*;
     use proptest::sample::select;
 
@@ -392,8 +389,8 @@ mod tests {
     use crate::dialect::{Deviation, Mode};
     use crate::error::Layer;
     use crate::mms::testutil::{
-        LIMITS, arb_bits, arb_integer, assert_all_or_none, assert_both, assert_deviations,
-        check_modes, decode_first, element, for_each_change, run, unknown_fields, written,
+        LIMITS, arb_initiate, assert_all_or_none, assert_both, assert_deviations, check_modes,
+        decode_first, element, for_each_change, run, unknown_fields, written,
     };
     use crate::testdata::{INITIATE_REQUEST, INITIATE_RESPONSE, hex};
 
@@ -844,26 +841,6 @@ mod tests {
         for vector in [INITIATE_REQUEST, INITIATE_RESPONSE, &small] {
             for_each_change(vector, check);
         }
-    }
-
-    fn arb_initiate() -> impl Strategy<Value = Initiate<'static>> {
-        let options = (option::of(arb_integer()), option::of(arb_integer()));
-        let integers = (arb_integer(), arb_integer(), arb_integer());
-        (options, integers, arb_bits(), arb_bits()).prop_map(
-            |(options, integers, parameter_cbb, services_supported)| {
-                let (local_detail, nesting_level) = options;
-                let (max_outstanding_calling, max_outstanding_called, version) = integers;
-                Initiate {
-                    local_detail,
-                    max_outstanding_calling,
-                    max_outstanding_called,
-                    nesting_level,
-                    version,
-                    parameter_cbb,
-                    services_supported,
-                }
-            },
-        )
     }
 
     /// Octets that look like an initiate PDU.

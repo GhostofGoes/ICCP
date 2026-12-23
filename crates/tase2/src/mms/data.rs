@@ -5,7 +5,7 @@
 //! The [module documentation of `mms`](super) has an example, the rules of the decoder, and the
 //! evidence.
 
-use super::{decoded_items, mms_error};
+use super::{decode_only, decoded_items, mms_error};
 use crate::ber::{
     BitString, Budget, Mark, Oid, Reader, Tag, Tlv, Writer, decode_bool, decode_integer,
     decode_unsigned,
@@ -194,14 +194,7 @@ impl<'a> Data<'a> {
     ///
     /// See the [module documentation of `mms`](super#errors-of-the-decoders).
     pub fn decode(input: &'a [u8], ctx: &mut DecodeCtx<'_>) -> Result<Self, DecodeError> {
-        let budget = Budget::new(ctx.limits);
-        let mut reader = Reader::new(input, &budget);
-        let tlv = reader.read()?;
-        let value = decode_data(&tlv, &reader, ctx)?;
-        if !reader.is_empty() {
-            return Err(mms_error(DecodeErrorKind::InvalidLength, reader.offset()));
-        }
-        Ok(value)
+        decode_only(input, ctx, decode_data)
     }
 
     /// Writes the value in front of the octets that the writer holds.

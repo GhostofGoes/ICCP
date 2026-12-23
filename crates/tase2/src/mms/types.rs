@@ -26,8 +26,8 @@
 
 use super::name::{Identifier, ObjectName, decode_explicit_name, decode_identifier};
 use super::{
-    SEQUENCE, count_items, decode_null, decoded_items, layout, mms_error, only_element,
-    read_required, skip_unknown_fields,
+    SEQUENCE, count_items, decode_null, decode_only, decoded_items, layout, mms_error,
+    only_element, read_required, skip_unknown_fields,
 };
 use crate::ber::fields::{Layout, read_fields};
 use crate::ber::{Budget, Reader, Tag, Tlv, Writer, decode_bool, decode_integer, decode_unsigned};
@@ -169,13 +169,7 @@ impl<'a> TypeRef<'a> {
     ///
     /// [`Limits::max_ber_depth`]: crate::limits::Limits::max_ber_depth
     pub fn from_encoded(element: &'a [u8], ctx: &mut DecodeCtx<'_>) -> Result<Self, DecodeError> {
-        let budget = Budget::new(ctx.limits);
-        let mut reader = Reader::new(element, &budget);
-        let tlv = reader.read()?;
-        decode_type(&tlv, &reader, ctx)?;
-        if !reader.is_empty() {
-            return Err(mms_error(DecodeErrorKind::InvalidLength, reader.offset()));
-        }
+        decode_only(element, ctx, decode_type)?;
         Ok(Self { element })
     }
 }

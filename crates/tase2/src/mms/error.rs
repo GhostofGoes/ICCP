@@ -21,10 +21,11 @@
 //! The [module documentation of `mms`](super) has the rules of the decoder and the evidence.
 
 use super::{
-    integer_field, layout, mms_error, only_element, read_next, skip_unknown_field, undecoded,
+    integer_field, layout, mms_error, only_element, read_next, skip_unknown_field, u32_field,
+    undecoded,
 };
 use crate::ber::fields::{Layout, read_fields};
-use crate::ber::{Class, Reader, Tag, Tlv, Writer, decode_unsigned};
+use crate::ber::{Class, Reader, Tag, Tlv, Writer};
 use crate::dialect::{DecodeCtx, Deviation};
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
 
@@ -41,7 +42,8 @@ const SERVICE_ERROR_FIELDS: Layout<4> = layout([
     SERVICE_SPECIFIC,
 ]);
 
-const REJECT: Tag = Tag::context(4).constructed();
+/// The tag of the PDU.
+pub(super) const REJECT: Tag = Tag::context(4).constructed();
 
 /// The first field of a reject. The tag of the second one gives the category of the reason.
 const ORIGINAL_INVOKE_ID: Tag = Tag::context(0);
@@ -382,7 +384,6 @@ impl Reject {
 
 /// Decodes the content of the element that holds a service error. The caller examines the tag,
 /// which depends on the PDU. `parent` is the reader that returned `tlv`.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 5 uses it"))]
 pub(crate) fn decode_service_error<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
@@ -435,7 +436,6 @@ fn decode_error_class<'a>(
 /// - [`EncodeError::InvalidValue`] if the class is not from 0 to 12.
 /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
 /// - [`EncodeError::ValueTooLarge`] if an element has more than `u32::MAX` octets.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 5 uses it"))]
 pub(crate) fn encode_service_error(
     error: &ServiceError<'_>,
     w: &mut Writer<'_>,
@@ -461,7 +461,6 @@ pub(crate) fn encode_service_error(
 
 /// Decodes the content of a reject. The caller examines the tag. `parent` is the reader that
 /// returned `tlv`.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 5 uses it"))]
 pub(crate) fn decode_reject<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
@@ -471,7 +470,7 @@ pub(crate) fn decode_reject<'a>(
     let mut original_invoke_id = None;
     let mut reason = read_next(&mut fields, tlv)?;
     if reason.tag == ORIGINAL_INVOKE_ID {
-        original_invoke_id = Some(decode_invoke_id(&reason)?);
+        original_invoke_id = Some(u32_field(&reason)?);
         reason = read_next(&mut fields, tlv)?;
     }
     if !is_reason(reason.tag) {
@@ -497,12 +496,6 @@ fn is_reason(tag: Tag) -> bool {
     tag == Tag::context(tag.number) && Names::find(&CATEGORIES, tag.number).is_some()
 }
 
-fn decode_invoke_id(tlv: &Tlv<'_>) -> Result<u32, DecodeError> {
-    let invalid = mms_error(DecodeErrorKind::InvalidValue, tlv.offset);
-    let id = decode_unsigned(tlv.content).map_err(|_| invalid)?;
-    u32::try_from(id).map_err(|_| invalid)
-}
-
 /// Writes a reject in front of the octets that the writer holds.
 ///
 /// # Errors
@@ -511,7 +504,6 @@ fn decode_invoke_id(tlv: &Tlv<'_>) -> Result<u32, DecodeError> {
 ///
 /// - [`EncodeError::InvalidValue`] if the category is not from 1 to 11.
 /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 5 uses it"))]
 pub(crate) fn encode_reject(reject: &Reject, w: &mut Writer<'_>) -> Result<(), EncodeError> {
     if Names::find(&CATEGORIES, reject.category).is_none() {
         return Err(EncodeError::InvalidValue);
@@ -529,7 +521,6 @@ pub(crate) fn encode_reject(reject: &Reject, w: &mut Writer<'_>) -> Result<(), E
 #[cfg(test)]
 mod tests {
     use proptest::collection::vec;
-    use proptest::option;
     use proptest::prelude::*;
     use proptest::sample::select;
 
@@ -537,9 +528,9 @@ mod tests {
     use crate::ber::Budget;
     use crate::dialect::Mode;
     use crate::mms::testutil::{
-        LIMITS, MODES, arb_integer, arb_part, arb_static, assert_all_or_none, assert_both,
-        assert_deviations, ber_error, check_modes, decode_first, element, for_each_change, run,
-        tags_except, unknown_fields, written,
+        LIMITS, MODES, arb_error, arb_reject, assert_all_or_none, assert_both, assert_deviations,
+        ber_error, check_modes, decode_first, element, for_each_change, run, tags_except,
+        unknown_fields, written,
     };
     use crate::testdata::hex;
 
@@ -1190,34 +1181,6 @@ mod tests {
         for vector in errors.into_iter().chain(rejects).chain(others) {
             for_each_change(vector, check);
         }
-    }
-
-    fn arb_error() -> impl Strategy<Value = ServiceError<'static>> {
-        let options = (
-            option::of(arb_integer()),
-            option::of(arb_static(0..=300)),
-            option::of(arb_part()),
-        );
-        (0..=12_u32, arb_integer(), options).prop_map(|(class, code, options)| {
-            let (additional_code, additional_description, service_specific) = options;
-            ServiceError {
-                class,
-                code,
-                additional_code,
-                additional_description,
-                service_specific,
-            }
-        })
-    }
-
-    fn arb_reject() -> impl Strategy<Value = Reject> {
-        (option::of(any::<u32>()), 1..=11_u32, arb_integer()).prop_map(
-            |(original_invoke_id, category, code)| Reject {
-                original_invoke_id,
-                category,
-                code,
-            },
-        )
     }
 
     /// Octets that look like the content of a service error, or like a reject.
