@@ -179,7 +179,9 @@ impl<'b> Writer<'b> {
     }
 
     /// Runs a series of writes. If one of them fails, it also discards the octets of the others.
-    fn all_or_none(
+    ///
+    /// A [`Mark`] that the closure takes must not leave a closure that fails.
+    pub(crate) fn all_or_none(
         &mut self,
         writes: impl FnOnce(&mut Self) -> Result<(), EncodeError>,
     ) -> Result<(), EncodeError> {

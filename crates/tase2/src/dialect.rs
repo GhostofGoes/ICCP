@@ -36,6 +36,16 @@ pub enum Deviation {
     CotpUserDataInConnect,
     /// The sequence number of a COTP data PDU is not zero.
     CotpDataSequenceNonZero,
+    /// A parameter of a COTP connection PDU occurs more than one time.
+    CotpDuplicateParameter {
+        /// The code of the parameter.
+        code: u8,
+    },
+    /// A COTP connection confirm has a parameter that X.224 does not define.
+    CotpUnknownParameter {
+        /// The code of the parameter.
+        code: u8,
+    },
     /// A session PDU has a parameter that is not known.
     SessionUnknownParameter {
         /// The code of the parameter.
@@ -73,6 +83,15 @@ impl fmt::Display for Deviation {
             Self::CotpUserDataInConnect => f.write_str("COTP connection PDU has user data"),
             Self::CotpDataSequenceNonZero => {
                 f.write_str("sequence number of the COTP data PDU is not zero")
+            }
+            Self::CotpDuplicateParameter { code } => {
+                write!(f, "COTP parameter {code:#04X} occurs more than one time")
+            }
+            Self::CotpUnknownParameter { code } => {
+                write!(
+                    f,
+                    "unknown parameter {code:#04X} in the COTP connection confirm"
+                )
             }
             Self::SessionUnknownParameter { code } => {
                 write!(f, "unknown session parameter {code}")
@@ -194,5 +213,17 @@ mod tests {
             DecodeErrorKind::Rejected(Deviation::TpktReservedNonZero)
         );
         assert_eq!((err.layer, err.offset), (Layer::Tpkt, 1));
+    }
+
+    #[test]
+    fn a_cotp_parameter_deviation_names_the_code() {
+        assert_eq!(
+            Deviation::CotpDuplicateParameter { code: 0xC0 }.to_string(),
+            "COTP parameter 0xC0 occurs more than one time"
+        );
+        assert_eq!(
+            Deviation::CotpUnknownParameter { code: 0x0A }.to_string(),
+            "unknown parameter 0x0A in the COTP connection confirm"
+        );
     }
 }

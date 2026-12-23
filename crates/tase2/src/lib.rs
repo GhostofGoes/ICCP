@@ -11,6 +11,7 @@
 extern crate alloc;
 
 pub mod ber;
+pub mod cotp;
 pub mod dialect;
 pub mod error;
 pub mod limits;
