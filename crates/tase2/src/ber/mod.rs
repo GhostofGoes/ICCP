@@ -32,6 +32,7 @@
 //!
 //! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
+pub(crate) mod fields;
 mod length;
 mod reader;
 mod tag;

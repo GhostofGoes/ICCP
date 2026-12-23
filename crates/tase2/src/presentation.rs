@@ -97,11 +97,14 @@
 //!   Unverified.
 //!
 //! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
+//! [`Deviation::FieldOrder`]: crate::dialect::Deviation::FieldOrder
+//! [`Deviation::UnknownField`]: crate::dialect::Deviation::UnknownField
 
 use core::iter;
 
-use crate::ber::{BitString, Budget, Class, Mark, Oid, Reader, Tag, Tlv, Writer, decode_integer};
-use crate::dialect::{DecodeCtx, Deviation, Discard, Mode};
+use crate::ber::fields::{Layout, Unknown, read_fields, read_fields_with};
+use crate::ber::{BitString, Budget, Mark, Oid, Reader, Tag, Tlv, Writer, decode_integer};
+use crate::dialect::{DecodeCtx, Discard, Mode};
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
 use crate::limits::Limits;
 
@@ -167,30 +170,30 @@ const VERSION_1: [u8; 2] = [0x07, 0x80];
 /// The BER transfer syntax.
 const BER: [u64; 3] = [2, 1, 1];
 
-/// The fields of a PPDU, or of a group in it.
-struct Layout<const N: usize> {
-    /// The fields that the decoder reads, in the order of the result of `read_fields`.
-    read: [Tag; N],
-    /// The numbers of the context tags that X.226 defines and the decoder skips. These fields have
-    /// a position in the order.
-    skip: &'static [u32],
-    /// `true` if the order of the fields has a meaning.
-    is_sequence: bool,
-}
+// In a CP, the decoder ignores an unknown field (X.226 8.5.1). In each other PPDU, such a field is
+// a deviation (X.226 6.4.4.3).
 
 /// The members of a CP and a CPA. They are a set (X.226 8.2).
-const MEMBERS: Layout<2> = Layout {
-    read: [MODE_SELECTOR, PARAMETERS],
-    skip: &[],
-    is_sequence: false,
-};
+const fn outer_members(unknown: Unknown) -> Layout<2> {
+    Layout {
+        layer: Layer::Presentation,
+        read: [MODE_SELECTOR, PARAMETERS],
+        skip: &[],
+        ordered: false,
+        unknown,
+    }
+}
 
 /// The members of the mode selector, which is also a set (X.226 8.2).
-const MODE_SELECTOR_MEMBERS: Layout<1> = Layout {
-    read: [MODE],
-    skip: &[],
-    is_sequence: false,
-};
+const fn mode_selector_members(unknown: Unknown) -> Layout<1> {
+    Layout {
+        layer: Layer::Presentation,
+        read: [MODE],
+        skip: &[],
+        ordered: false,
+        unknown,
+    }
+}
 
 /// The normal-mode parameters of a CP.
 ///
@@ -198,6 +201,7 @@ const MODE_SELECTOR_MEMBERS: Layout<1> = Layout {
 /// does not use. They are not in `skip`, because a field that the decoder skips in a CP has no
 /// position in the order.
 const CP_PARAMETERS: Layout<7> = Layout {
+    layer: Layer::Presentation,
     read: [
         PROTOCOL_VERSION,
         CALLING_SELECTOR,
@@ -208,18 +212,22 @@ const CP_PARAMETERS: Layout<7> = Layout {
         USER_DATA,
     ],
     skip: &[],
-    is_sequence: true,
+    ordered: true,
+    unknown: Unknown::Ignore,
 };
 
 /// The fields of the default context in a CP.
 const DEFAULT_CONTEXT_FIELDS: Layout<2> = Layout {
+    layer: Layer::Presentation,
     read: [DEFAULT_ABSTRACT_SYNTAX, DEFAULT_TRANSFER_SYNTAX],
     skip: &[],
-    is_sequence: true,
+    ordered: true,
+    unknown: Unknown::Ignore,
 };
 
 /// The normal-mode parameters of a CPA. The first amendment of X.226 adds 11 and 13.
 const CPA_PARAMETERS: Layout<5> = Layout {
+    layer: Layer::Presentation,
     read: [
         PROTOCOL_VERSION,
         RESPONDING_SELECTOR,
@@ -228,41 +236,41 @@ const CPA_PARAMETERS: Layout<5> = Layout {
         USER_DATA,
     ],
     skip: &[9, 11, 13],
-    is_sequence: true,
+    ordered: true,
+    unknown: Unknown::Tolerate,
 };
 
 const CONTEXT_RESULT_FIELDS: Layout<3> = Layout {
+    layer: Layer::Presentation,
     read: [RESULT, RESULT_TRANSFER_SYNTAX, RESULT_REASON],
     skip: &[],
-    is_sequence: true,
+    ordered: true,
+    unknown: Unknown::Tolerate,
 };
 
 const CPR_FIELDS: Layout<3> = Layout {
+    layer: Layer::Presentation,
     read: [RESPONDING_SELECTOR, REJECT_REASON, USER_DATA],
     skip: &[0, 5, 7],
-    is_sequence: true,
+    ordered: true,
+    unknown: Unknown::Tolerate,
 };
 
 const USER_ABORT_FIELDS: Layout<1> = Layout {
+    layer: Layer::Presentation,
     read: [USER_DATA],
     skip: &[0],
-    is_sequence: true,
+    ordered: true,
+    unknown: Unknown::Tolerate,
 };
 
 const PROVIDER_ABORT_FIELDS: Layout<2> = Layout {
+    layer: Layer::Presentation,
     read: [ABORT_REASON, ABORT_EVENT],
     skip: &[],
-    is_sequence: true,
+    ordered: true,
+    unknown: Unknown::Tolerate,
 };
-
-/// What a decoder does with a field that is not in its layout.
-#[derive(Clone, Copy)]
-enum Unknown {
-    /// The rule for a CP. X.226 8.5.1 gives it for a field that X.226 does not define.
-    Ignore,
-    /// The rule for each other PPDU (X.226 6.4.4.3). The field is a deviation.
-    Tolerate,
-}
 
 /// A presentation context that a CP proposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -484,7 +492,8 @@ impl<'a> Pdv<'a> {
 /// not define. The exception is an item of the context definition list, where a field that X.226
 /// does not define is [`DecodeErrorKind::InvalidTag`].
 ///
-/// This decoder reports only the deviation [`Deviation::FieldOrder`].
+/// This decoder reports only the deviation
+/// [`Deviation::FieldOrder`](crate::dialect::Deviation::FieldOrder).
 ///
 /// # Errors
 ///
@@ -516,7 +525,7 @@ pub fn decode_cp<'a>(input: &'a [u8], ctx: &mut DecodeCtx<'_>) -> Result<Cp<'a>,
         default_context,
         requirements,
         user_data,
-    ] = read_fields(&mut fields, &CP_PARAMETERS, Unknown::Ignore, ctx)?;
+    ] = read_fields_with(&mut fields, &CP_PARAMETERS, ctx, reject_simple_user_data)?;
     if let Some(list) = &contexts {
         check_items(&fields, list, ctx, |items, item, _| {
             context_def(items, item).map(drop)
@@ -562,7 +571,7 @@ pub fn decode_cpa<'a>(input: &'a [u8], ctx: &mut DecodeCtx<'_>) -> Result<Cpa<'a
         results,
         requirements,
         user_data,
-    ] = read_fields(&mut fields, &CPA_PARAMETERS, Unknown::Tolerate, ctx)?;
+    ] = read_fields_with(&mut fields, &CPA_PARAMETERS, ctx, reject_simple_user_data)?;
     if let Some(list) = &results {
         check_items(&fields, list, ctx, |items, item, ctx| {
             context_result(items, item, ctx).map(drop)
@@ -594,7 +603,7 @@ pub fn decode_cpr<'a>(input: &'a [u8], ctx: &mut DecodeCtx<'_>) -> Result<Cpr<'a
 
     let mut fields = pdu.enter(&cpr)?;
     let [responding_psel, provider_reason, user_data] =
-        read_fields(&mut fields, &CPR_FIELDS, Unknown::Tolerate, ctx)?;
+        read_fields_with(&mut fields, &CPR_FIELDS, ctx, reject_simple_user_data)?;
     Ok(Cpr {
         responding_psel: responding_psel.map(|field| field.content),
         provider_reason: provider_reason.map(integer).transpose()?,
@@ -621,12 +630,17 @@ pub fn decode_abort<'a>(
 
     let mut fields = pdu.enter(&abort)?;
     if abort.tag == USER_ABORT {
-        let [user_data] = read_fields(&mut fields, &USER_ABORT_FIELDS, Unknown::Tolerate, ctx)?;
+        let [user_data] = read_fields_with(
+            &mut fields,
+            &USER_ABORT_FIELDS,
+            ctx,
+            reject_simple_user_data,
+        )?;
         return Ok(Abort::User {
             user_data: user_data.map(|field| whole_element(input, &field)),
         });
     }
-    let [reason, event] = read_fields(&mut fields, &PROVIDER_ABORT_FIELDS, Unknown::Tolerate, ctx)?;
+    let [reason, event] = read_fields(&mut fields, &PROVIDER_ABORT_FIELDS, ctx)?;
     Ok(Abort::Provider {
         reason: reason.map(integer).transpose()?,
         event: event.map(integer).transpose()?,
@@ -704,10 +718,10 @@ fn enter_normal_mode<'a, 'b>(
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<Option<Reader<'a, 'b>>, DecodeError> {
     let mut members = pdu.enter(outer)?;
-    let [selector, parameters] = read_fields(&mut members, &MEMBERS, unknown, ctx)?;
+    let [selector, parameters] = read_fields(&mut members, &outer_members(unknown), ctx)?;
     let selector = selector.ok_or(error(DecodeErrorKind::InvalidValue, outer.offset))?;
     let mut selector_members = members.enter(&selector)?;
-    let [mode] = read_fields(&mut selector_members, &MODE_SELECTOR_MEMBERS, unknown, ctx)?;
+    let [mode] = read_fields(&mut selector_members, &mode_selector_members(unknown), ctx)?;
     let mode = mode.ok_or(error(DecodeErrorKind::InvalidValue, selector.offset))?;
     if integer(mode)? != NORMAL_MODE {
         return Err(error(DecodeErrorKind::InvalidValue, mode.offset));
@@ -715,58 +729,12 @@ fn enter_normal_mode<'a, 'b>(
     parameters.map(|group| members.enter(&group)).transpose()
 }
 
-/// Reads all fields of a group. Returns the ones of `layout.read`, in the same order.
-fn read_fields<'a, const N: usize>(
-    fields: &mut Reader<'a, '_>,
-    layout: &Layout<N>,
-    unknown: Unknown,
-    ctx: &mut DecodeCtx<'_>,
-) -> Result<[Option<Tlv<'a>>; N], DecodeError> {
-    let mut values = [None; N];
-    let mut latest = None;
-    while !fields.is_empty() {
-        let field = fields.read()?;
-        let (tag, offset) = (field.tag, field.offset);
-        if SIMPLE_USER_DATA.contains(&tag) && layout.read.contains(&USER_DATA) {
-            return Err(error(DecodeErrorKind::InvalidValue, offset));
-        }
-        let mut slots = layout.read.iter().zip(&mut values);
-        let slot = slots.find(|(read, _)| (read.class, read.number) == (tag.class, tag.number));
-        if slot.as_ref().is_some_and(|(read, _)| **read != tag) {
-            return Err(error(DecodeErrorKind::InvalidTag, offset));
-        }
-        let is_skipped = tag.class == Class::Context && layout.skip.contains(&tag.number);
-        if slot.is_none() && !is_skipped {
-            if matches!(unknown, Unknown::Tolerate) {
-                let deviation = Deviation::UnknownField {
-                    layer: Layer::Presentation,
-                    tag: tag.number,
-                };
-                ctx.tolerate(deviation, Layer::Presentation, offset)?;
-            }
-            continue;
-        }
-        let position = Some(position(tag));
-        if layout.is_sequence && position <= latest {
-            let deviation = Deviation::FieldOrder {
-                layer: Layer::Presentation,
-            };
-            ctx.tolerate(deviation, Layer::Presentation, offset)?;
-        }
-        latest = latest.max(position);
-        if let Some((_, value)) = slot
-            && value.replace(field).is_some()
-        {
-            return Err(error(DecodeErrorKind::InvalidValue, offset));
-        }
+/// Returns an error if the field is user data with the simple encoding.
+fn reject_simple_user_data(field: &Tlv<'_>) -> Result<(), DecodeError> {
+    if SIMPLE_USER_DATA.contains(&field.tag) {
+        return Err(error(DecodeErrorKind::InvalidValue, field.offset));
     }
-    Ok(values)
-}
-
-/// Returns the position of a field in the definition of a sequence. A larger value is a later
-/// position. The user data has the only application tag, and it is last.
-const fn position(tag: Tag) -> (bool, u32) {
-    (matches!(tag.class, Class::Application), tag.number)
+    Ok(())
 }
 
 /// Examines each item of a list of contexts or results.
@@ -839,8 +807,7 @@ fn default_names<'a>(
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<DefaultContext<'a>, DecodeError> {
     let mut names = fields.enter(group)?;
-    let [abstract_syntax, transfer_syntax] =
-        read_fields(&mut names, &DEFAULT_CONTEXT_FIELDS, Unknown::Ignore, ctx)?;
+    let [abstract_syntax, transfer_syntax] = read_fields(&mut names, &DEFAULT_CONTEXT_FIELDS, ctx)?;
     let missing = error(DecodeErrorKind::InvalidValue, group.offset);
     Ok(DefaultContext {
         abstract_syntax: oid(abstract_syntax.ok_or(missing)?)?,
@@ -856,7 +823,7 @@ fn context_result<'a>(
 ) -> Result<ContextResult<'a>, DecodeError> {
     let mut fields = enter_sequence(items, item)?;
     let [result, transfer_syntax, provider_reason] =
-        read_fields(&mut fields, &CONTEXT_RESULT_FIELDS, Unknown::Tolerate, ctx)?;
+        read_fields(&mut fields, &CONTEXT_RESULT_FIELDS, ctx)?;
     let result = result.ok_or(error(DecodeErrorKind::InvalidValue, item.offset))?;
     Ok(ContextResult {
         result: integer(result)?,
@@ -1270,7 +1237,7 @@ mod tests {
     use proptest::sample::select;
 
     use super::*;
-    use crate::dialect::DeviationSink;
+    use crate::dialect::{Deviation, DeviationSink};
     use crate::testdata::{ACCEPT, CONNECT, DATA, DATA_MMS};
 
     static LIMITS: LazyLock<Limits> = LazyLock::new(Limits::default);

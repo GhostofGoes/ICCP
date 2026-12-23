@@ -104,9 +104,12 @@
 //!   form. No source shows a peer that mixes them.
 //!
 //! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
+//! [`Deviation::FieldOrder`]: crate::dialect::Deviation::FieldOrder
+//! [`Deviation::UnknownField`]: crate::dialect::Deviation::UnknownField
 
-use crate::ber::{BitString, Budget, Class, Oid, Reader, Tag, Tlv, Writer, decode_integer};
-use crate::dialect::{DecodeCtx, Deviation};
+use crate::ber::fields::{Layout, Unknown, read_fields};
+use crate::ber::{BitString, Budget, Oid, Reader, Tag, Tlv, Writer, decode_integer};
+use crate::dialect::DecodeCtx;
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
 use crate::presentation::{encode_bit_string, encode_integer, encode_octets};
 
@@ -165,32 +168,12 @@ const SINGLE_ASN1: Tag = Tag::context(0).constructed();
 const OCTET_ALIGNED: Tag = Tag::context(1);
 const ARBITRARY: Tag = Tag::context(2);
 
-/// The fields of an APDU.
-struct Layout<const N: usize> {
-    /// The fields that the decoder reads, in the order of the result of `read_fields`. Each one has
-    /// a context tag with a number of `defined`.
-    read: [Tag; N],
-    /// The number of each defined context tag, in the order of the definition. The decoder skips a
-    /// field that is not in `read`.
-    defined: &'static [u32],
-    /// `true` if the decoder also skips a field that is not in `defined`. If it is `false`, such a
-    /// field is a deviation.
-    ignores_undefined: bool,
-}
-
-impl<const N: usize> Layout<N> {
-    /// Returns the position of a field in the definition, or `None` if the field is not defined.
-    fn position(&self, tag: Tag) -> Option<usize> {
-        let mut defined = self.defined.iter();
-        defined.position(|&number| tag.class == Class::Context && number == tag.number)
-    }
-}
-
 /// The fields of an AARQ (X.227 9.1).
 ///
-/// X.227 bis adds the tag numbers 14, 15, and 16. They are not in `defined`, because the decoder
+/// X.227 bis adds the tag numbers 14, 15, and 16. They are not in `skip`, because the decoder
 /// ignores them by X.227 7.4.
 const AARQ_FIELDS: Layout<10> = Layout {
+    layer: Layer::Acse,
     read: [
         PROTOCOL_VERSION,
         CONTEXT_NAME,
@@ -203,12 +186,14 @@ const AARQ_FIELDS: Layout<10> = Layout {
         CALLING_AUTHENTICATION_VALUE,
         USER_INFORMATION,
     ],
-    defined: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 29, 30],
-    ignores_undefined: true,
+    skip: &[4, 5, 8, 9, 13, 29],
+    ordered: true,
+    unknown: Unknown::Ignore,
 };
 
 /// The fields of an AARE (X.227 9.1). X.227 bis adds 12, 13, and 14 after 29.
 const AARE_FIELDS: Layout<10> = Layout {
+    layer: Layer::Acse,
     read: [
         PROTOCOL_VERSION,
         CONTEXT_NAME,
@@ -221,22 +206,27 @@ const AARE_FIELDS: Layout<10> = Layout {
         RESPONDING_AUTHENTICATION_VALUE,
         USER_INFORMATION,
     ],
-    defined: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 29, 12, 13, 14, 30],
-    ignores_undefined: false,
+    skip: &[6, 7, 11, 29, 12, 13, 14],
+    ordered: true,
+    unknown: Unknown::Tolerate,
 };
 
 /// The fields of an RLRQ and an RLRE (X.227 9.1). X.227 bis adds 13 and 14.
 const RELEASE_FIELDS: Layout<2> = Layout {
+    layer: Layer::Acse,
     read: [RELEASE_REASON, USER_INFORMATION],
-    defined: &[0, 13, 14, 30],
-    ignores_undefined: false,
+    skip: &[13, 14],
+    ordered: true,
+    unknown: Unknown::Tolerate,
 };
 
 /// The fields of an ABRT (X.227 9.1). X.227 bis adds 13 and 14.
 const ABORT_FIELDS: Layout<3> = Layout {
+    layer: Layer::Acse,
     read: [ABORT_SOURCE, ABORT_DIAGNOSTIC, USER_INFORMATION],
-    defined: &[0, 1, 13, 14, 30],
-    ignores_undefined: false,
+    skip: &[13, 14],
+    ordered: true,
+    unknown: Unknown::Tolerate,
 };
 
 /// An application protocol data unit (APDU) of ACSE.
@@ -654,45 +644,6 @@ fn abort<'a>(
     })
 }
 
-/// Reads all fields of an APDU. Returns the ones of `layout.read`, in the same order.
-fn read_fields<'a, const N: usize>(
-    fields: &mut Reader<'a, '_>,
-    layout: &Layout<N>,
-    ctx: &mut DecodeCtx<'_>,
-) -> Result<[Option<Tlv<'a>>; N], DecodeError> {
-    let mut values = [None; N];
-    let mut latest = None;
-    while !fields.is_empty() {
-        let field = fields.read()?;
-        let Some(position) = layout.position(field.tag) else {
-            if !layout.ignores_undefined {
-                let deviation = Deviation::UnknownField {
-                    layer: Layer::Acse,
-                    tag: field.tag.number,
-                };
-                ctx.tolerate(deviation, Layer::Acse, field.offset)?;
-            }
-            continue;
-        };
-        let mut slots = layout.read.iter().zip(&mut values);
-        let slot = slots.find(|(read, _)| read.number == field.tag.number);
-        if slot.as_ref().is_some_and(|(read, _)| **read != field.tag) {
-            return Err(error(DecodeErrorKind::InvalidTag, field.offset));
-        }
-        if latest >= Some(position) {
-            let deviation = Deviation::FieldOrder { layer: Layer::Acse };
-            ctx.tolerate(deviation, Layer::Acse, field.offset)?;
-        }
-        latest = latest.max(Some(position));
-        if let Some((_, value)) = slot
-            && value.replace(field).is_some()
-        {
-            return Err(error(DecodeErrorKind::InvalidValue, field.offset));
-        }
-    }
-    Ok(values)
-}
-
 /// Returns the element that `parent` holds, and the reader of that element. There must be exactly
 /// one.
 fn only_element<'a, 'b>(
@@ -1029,7 +980,7 @@ mod tests {
     use proptest::sample::select;
 
     use super::*;
-    use crate::dialect::{DeviationSink, Discard, Mode};
+    use crate::dialect::{Deviation, DeviationSink, Discard, Mode};
     use crate::limits::Limits;
     use crate::testdata::{ACCEPT, CONNECT};
 
