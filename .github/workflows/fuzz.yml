@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ber, tpkt, cotp, session, presentation, acse, dissect, capture]
+        target: [ber, tpkt, cotp, session, presentation, acse, mms, dissect, capture]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

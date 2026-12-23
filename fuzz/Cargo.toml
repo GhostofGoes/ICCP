@@ -56,6 +56,13 @@ test = false
 [[bin]]
 bench = false
 doc = false
+name = "mms"
+path = "fuzz_targets/mms.rs"
+test = false
+
+[[bin]]
+bench = false
+doc = false
 name = "dissect"
 path = "fuzz_targets/dissect.rs"
 test = false
