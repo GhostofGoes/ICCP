@@ -128,7 +128,8 @@ pub struct DataList<'a> {
 }
 
 impl<'a> DataList<'a> {
-    /// Makes a list from encoded values, one after the other, and examines each one.
+    /// Makes a list from encoded values, one after the other. The function examines each one, and
+    /// also the values inside it.
     ///
     /// [`Data::encode`] writes a value. For [`Limits::max_mms_data_depth`], each value of the list
     /// has the depth 1.
@@ -145,7 +146,8 @@ impl<'a> DataList<'a> {
         Self::examine(content, Reader::new(content, &budget), ctx, depth_left)
     }
 
-    /// Examines and counts the values that `items` gives. `content` holds the same values.
+    /// Examines and counts the values that `items` gives. `content` holds the same values. If a
+    /// decoder already examined them, the function only counts them.
     fn examine(
         content: &'a [u8],
         mut items: Reader<'a, '_>,
@@ -155,13 +157,18 @@ impl<'a> DataList<'a> {
         let mut len = 0_usize;
         while !items.is_empty() {
             let item = items.read()?;
-            decode_nested(&item, &items, ctx, depth_left)?;
+            if !ctx.examined {
+                decode_nested(&item, &items, ctx, depth_left)?;
+            }
             len = len.saturating_add(1);
         }
         Ok(Self { content, len })
     }
 
     /// Returns the values, in the order of the PDU.
+    ///
+    /// The iterator decodes each value again and cannot fail. It only counts the values inside a
+    /// structure or an array, because a decoder already examined them.
     pub fn iter(&self) -> impl Iterator<Item = Data<'a>> + use<'a> {
         decoded_items(self.content, decode_data)
     }
@@ -903,6 +910,20 @@ mod tests {
         assert_eq!(levels_of(deep), 39);
         assert_eq!(long, Data::VisibleString(&string));
         assert!(matches!(wide, Data::Array(items) if items.iter().count() == 40_000));
+    }
+
+    #[test]
+    fn a_view_does_not_decode_the_members_of_its_items() {
+        // The decoder rejects the octets `C1 00`. The view does not decode them again.
+        let member = DataList {
+            content: &[0xC1, 0x00],
+            len: 1,
+        };
+        let list = DataList {
+            content: &[0xA2, 0x02, 0xC1, 0x00],
+            len: 1,
+        };
+        assert!(list.iter().eq([Data::Structure(member)]));
     }
 
     #[test]

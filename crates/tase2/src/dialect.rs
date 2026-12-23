@@ -215,12 +215,20 @@ pub struct DecodeCtx<'c> {
     pub limits: &'c Limits,
     /// The receiver of the deviations.
     pub sink: &'c mut dyn DeviationSink,
+    /// Is `true` if a decoder already examined the input. A decoder then only counts the items of a
+    /// view inside a value, and it does not decode a type inside a value.
+    pub(crate) examined: bool,
 }
 
 impl<'c> DecodeCtx<'c> {
     /// Makes a context from its fields.
     pub fn new(mode: Mode, limits: &'c Limits, sink: &'c mut dyn DeviationSink) -> Self {
-        Self { mode, limits, sink }
+        Self {
+            mode,
+            limits,
+            sink,
+            examined: false,
+        }
     }
 
     /// Handles a deviation by the mode.

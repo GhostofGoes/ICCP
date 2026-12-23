@@ -150,6 +150,9 @@ pub struct TypeRef<'a> {
 
 impl<'a> TypeRef<'a> {
     /// Returns the type.
+    ///
+    /// The function decodes the type again and cannot fail. It only counts the components of a
+    /// structure, and it does not decode the type of an element. A decoder already examined both.
     #[must_use]
     pub fn get(&self) -> TypeSpecification<'a> {
         let ty = decoded_items(self.element, decode_type).next();
@@ -185,7 +188,8 @@ pub struct Components<'a> {
 }
 
 impl<'a> Components<'a> {
-    /// Makes a list from encoded components, one after the other, and examines each one.
+    /// Makes a list from encoded components, one after the other. The function examines each one,
+    /// and also the types inside it.
     ///
     /// [`Component::encode`] writes a component. For [`Limits::max_ber_depth`], each component of
     /// the list has the depth 1.
@@ -212,6 +216,9 @@ impl<'a> Components<'a> {
     }
 
     /// Returns the components, in the order of the PDU.
+    ///
+    /// The iterator decodes each component again and cannot fail. It does not decode the type of
+    /// the component, because a decoder already examined it.
     pub fn iter(&self) -> impl Iterator<Item = Component<'a>> + use<'a> {
         decoded_items(self.content, decode_component)
     }
@@ -444,14 +451,17 @@ fn decode_floating_point<'a>(
     })
 }
 
-/// Examines the type inside `tlv`, which has an explicit tag.
+/// Examines the type inside `tlv`, which has an explicit tag. If a decoder already examined it, the
+/// function does not decode it again.
 fn decode_nested<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<TypeRef<'a>, DecodeError> {
     let (ty, content) = only_element(tlv, parent)?;
-    decode_type(&ty, &content, ctx)?;
+    if !ctx.examined {
+        decode_type(&ty, &content, ctx)?;
+    }
     Ok(TypeRef {
         element: tlv.content,
     })
@@ -981,6 +991,28 @@ mod tests {
         // A component with a name and the type of a boolean.
         let content = hex!("3007800141a1028300");
         assert_ber_limits(Components::from_encoded, &content, (4, 3), 7);
+    }
+
+    #[test]
+    fn a_view_does_not_decode_the_types_inside_its_items() {
+        // The octets `C1 00` are neither a type nor a component.
+        let components = Components {
+            content: &[0x30, 0x04, 0xA1, 0x02, 0xC1, 0x00],
+            len: 1,
+        };
+        let ty = TypeRef {
+            element: &[0xC1, 0x00],
+        };
+        assert!(components.iter().eq([Component::new(None, ty)]));
+
+        let nested = TypeRef {
+            element: &[0xA2, 0x04, 0xA1, 0x02, 0xC1, 0x00],
+        };
+        let components = Components {
+            content: &[0xC1, 0x00],
+            len: 1,
+        };
+        assert_eq!(nested.get(), structure(false, components));
     }
 
     #[test]

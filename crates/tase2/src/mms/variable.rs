@@ -282,6 +282,8 @@ impl<'a> VariableList<'a> {
     }
 
     /// Returns the entries, in the order of the PDU.
+    ///
+    /// The iterator decodes each entry again and cannot fail.
     pub fn iter(&self) -> impl Iterator<Item = VariableEntry<'a>> + use<'a> {
         decoded_items(self.content, decode_entry)
     }
@@ -379,7 +381,8 @@ pub struct AccessResults<'a> {
 }
 
 impl<'a> AccessResults<'a> {
-    /// Makes a list from encoded results, one after the other, and examines each one.
+    /// Makes a list from encoded results, one after the other. The function examines each one, and
+    /// also the values inside it.
     ///
     /// [`AccessResult::encode`] writes a result. For [`Limits::max_mms_data_depth`], each value of
     /// the list has the depth 1.
@@ -406,6 +409,9 @@ impl<'a> AccessResults<'a> {
     }
 
     /// Returns the results, in the order of the PDU.
+    ///
+    /// The iterator decodes each result again and cannot fail. It only counts the values inside a
+    /// structure or an array, because a decoder already examined them.
     pub fn iter(&self) -> impl Iterator<Item = AccessResult<'a>> + use<'a> {
         decoded_items(self.content, decode_access_result)
     }

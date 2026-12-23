@@ -90,7 +90,10 @@
 //!   is not in its shortest form.
 //! - A decoder examines each item of a list one time. A view, for example
 //!   [`DataList`](data::DataList), then gives the items again, and it cannot fail. In the same way,
-//!   [`TypeRef`](types::TypeRef) gives a type that is inside another type.
+//!   [`TypeRef`](types::TypeRef) gives a type that is inside another type. The iterator of a view
+//!   decodes each item again. It only counts the items of a list inside an item, and it does not
+//!   decode a type inside an item. If the lengths are indefinite, the time to visit all the items
+//!   grows with the nesting depth, as the time of the decoder does.
 //! - A standard identifier has 1 to 32 octets. Each one is a letter, a digit, `$`, or `_`, and the
 //!   first one is not a digit. An identifier with more octets is the deviation
 //!   [`Deviation::MmsIdentifierTooLong`]. One with another octet, or with a digit at the start, is
@@ -860,7 +863,8 @@ fn skip_unknown_field(field: &Tlv<'_>, ctx: &mut DecodeCtx<'_>) -> Result<(), De
     ctx.tolerate(deviation, Layer::Mms, field.offset)
 }
 
-/// Examines and counts the items of a view.
+/// Examines and counts the items of a view. If a decoder already examined them, the function only
+/// counts them.
 fn count_items<'a, T>(
     mut items: Reader<'a, '_>,
     ctx: &mut DecodeCtx<'_>,
@@ -869,7 +873,9 @@ fn count_items<'a, T>(
     let mut len = 0_usize;
     while !items.is_empty() {
         let item = items.read()?;
-        decode(&item, &items, ctx)?;
+        if !ctx.examined {
+            decode(&item, &items, ctx)?;
+        }
         len = len.saturating_add(1);
     }
     Ok(len)
@@ -878,7 +884,8 @@ fn count_items<'a, T>(
 /// Decodes the items of a view, which a decoder already examined. `content` holds the items.
 ///
 /// Each item has its own budget, with the largest limits. An item that passed the limits of the
-/// first decoder therefore passes again.
+/// first decoder therefore passes again. The function only counts the items of a view inside an
+/// item, and it does not decode a type inside an item.
 fn decoded_items<'a, T>(
     content: &'a [u8],
     decode: DecodeItem<'a, T>,
@@ -891,6 +898,7 @@ fn decoded_items<'a, T>(
         rest = rest.get(items.offset()..)?;
         let mut sink = Discard;
         let mut ctx = DecodeCtx::new(Mode::Tolerant, &LARGEST_LIMITS, &mut sink);
+        ctx.examined = true;
         decode(&item, &items, &mut ctx).ok()
     })
 }

@@ -279,6 +279,8 @@ impl<'a> WriteResults<'a> {
     }
 
     /// Returns the results, in the order of the PDU.
+    ///
+    /// The iterator decodes each result again and cannot fail.
     pub fn iter(&self) -> impl Iterator<Item = WriteResult> + use<'a> {
         decoded_items(self.content, decode_write_result)
     }

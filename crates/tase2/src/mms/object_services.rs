@@ -505,6 +505,8 @@ impl<'a> Identifiers<'a> {
     }
 
     /// Returns the identifiers, in the order of the PDU.
+    ///
+    /// The iterator decodes each identifier again and cannot fail.
     pub fn iter(&self) -> impl Iterator<Item = Identifier<'a>> + use<'a> {
         decoded_items(self.content, decode_listed_identifier)
     }
@@ -579,6 +581,8 @@ impl<'a> Oids<'a> {
     }
 
     /// Returns the object identifiers, in the order of the PDU.
+    ///
+    /// The iterator decodes each object identifier again and cannot fail.
     pub fn iter(&self) -> impl Iterator<Item = Oid<'a>> + use<'a> {
         decoded_items(self.content, decode_oid)
     }
@@ -730,6 +734,8 @@ impl<'a> ObjectNames<'a> {
     }
 
     /// Returns the names, in the order of the PDU.
+    ///
+    /// The iterator decodes each name again and cannot fail.
     pub fn iter(&self) -> impl Iterator<Item = ObjectName<'a>> + use<'a> {
         decoded_items(self.content, decode_object_name)
     }
