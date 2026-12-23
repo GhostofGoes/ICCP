@@ -38,6 +38,12 @@ pub struct Writer<'b> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Mark(usize);
 
+impl Mark {
+    /// The position in an empty writer. A [`Writer::wrap`] from this mark wraps all octets that the
+    /// writer holds.
+    pub(crate) const START: Self = Self(0);
+}
+
 impl<'b> Writer<'b> {
     /// Makes a writer that can fill the whole buffer.
     #[must_use]
@@ -517,6 +523,18 @@ mod tests {
         }
         w.wrap(SEQUENCE, Mark(2)).unwrap();
         assert_eq!(w.as_bytes(), [0x30, 0x00, 1, 2]);
+    }
+
+    #[test]
+    fn the_start_mark_wraps_all_octets_of_the_writer() {
+        assert_eq!(Writer::new(&mut []).mark(), Mark::START);
+        let bytes = written(|w| {
+            w.prepend(&[3])?;
+            w.prepend(&[1, 2])?;
+            w.wrap(SEQUENCE, Mark::START)?;
+            w.wrap(SEQUENCE, Mark::START)
+        });
+        assert_eq!(bytes.unwrap(), [0x30, 0x05, 0x30, 0x03, 1, 2, 3]);
     }
 
     /// An element with its tag. The form of the tag agrees with the content.

@@ -65,6 +65,11 @@ pub enum Deviation {
         /// The tag number of the field.
         tag: u32,
     },
+    /// The fields of a PDU are not in the order of its definition.
+    FieldOrder {
+        /// The layer of the PDU.
+        layer: Layer,
+    },
     /// The decoder has not seen the negotiation of a presentation context, so it assumes the usual
     /// meaning of the identifier.
     PresentationContextAssumed {
@@ -113,6 +118,12 @@ impl fmt::Display for Deviation {
             }
             Self::UnknownField { layer, tag } => {
                 write!(f, "unknown field with tag {tag} in the {layer} PDU")
+            }
+            Self::FieldOrder { layer } => {
+                write!(
+                    f,
+                    "fields of the {layer} PDU are not in the order of its definition"
+                )
             }
             Self::PresentationContextAssumed { id } => {
                 write!(
@@ -233,6 +244,19 @@ mod tests {
         assert_eq!(
             Deviation::CotpUnknownParameter { code: 0x0A }.to_string(),
             "unknown parameter 0x0A in the COTP connection confirm"
+        );
+    }
+
+    #[test]
+    fn a_field_deviation_names_the_layer() {
+        let layer = Layer::Presentation;
+        assert_eq!(
+            Deviation::FieldOrder { layer }.to_string(),
+            "fields of the presentation PDU are not in the order of its definition"
+        );
+        assert_eq!(
+            Deviation::UnknownField { layer, tag: 31 }.to_string(),
+            "unknown field with tag 31 in the presentation PDU"
         );
     }
 }

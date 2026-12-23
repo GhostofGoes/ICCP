@@ -15,6 +15,7 @@ pub mod cotp;
 pub mod dialect;
 pub mod error;
 pub mod limits;
+pub mod presentation;
 pub mod session;
 #[cfg(test)]
 mod testdata;
