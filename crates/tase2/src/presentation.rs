@@ -1206,15 +1206,23 @@ fn encode_selector(w: &mut Writer<'_>, tag: Tag, selector: &[u8]) -> Result<(), 
     encode_octets(w, tag, (!selector.is_empty()).then_some(selector))
 }
 
-fn encode_octets(w: &mut Writer<'_>, tag: Tag, value: Option<&[u8]>) -> Result<(), EncodeError> {
+pub(crate) fn encode_octets(
+    w: &mut Writer<'_>,
+    tag: Tag,
+    value: Option<&[u8]>,
+) -> Result<(), EncodeError> {
     value.map_or(Ok(()), |octets| w.octets(tag, octets))
 }
 
-fn encode_integer(w: &mut Writer<'_>, tag: Tag, value: Option<i64>) -> Result<(), EncodeError> {
+pub(crate) fn encode_integer(
+    w: &mut Writer<'_>,
+    tag: Tag,
+    value: Option<i64>,
+) -> Result<(), EncodeError> {
     value.map_or(Ok(()), |integer| w.integer(tag, integer))
 }
 
-fn encode_bit_string(
+pub(crate) fn encode_bit_string(
     w: &mut Writer<'_>,
     tag: Tag,
     value: Option<BitString<'_>>,

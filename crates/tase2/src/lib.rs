@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+pub mod acse;
 pub mod ber;
 pub mod cotp;
 pub mod dialect;
