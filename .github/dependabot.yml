@@ -59,11 +59,12 @@ updates:
     cooldown:
       default-days: 14
 
-  # The version in rust-toolchain.toml, and the nightly version in
-  # fuzz/rust-toolchain.toml. The minimum version, `rust-version` in Cargo.toml,
-  # does not change with them.
+  # The version in rust-toolchain.toml. The minimum version, `rust-version` in
+  # Cargo.toml, does not change with it. Dependabot has no release date for a
+  # toolchain, so the cooldown has no effect. The nightly version in
+  # fuzz/rust-toolchain.toml is not here, because a new one appears each day.
   - package-ecosystem: rust-toolchain
-    directories: [/, /fuzz]
+    directory: /
     patterns: ['*']
     multi-ecosystem-group: rust-toolchain
     cooldown:

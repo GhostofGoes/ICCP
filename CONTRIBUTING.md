@@ -87,6 +87,7 @@ On Windows, install [prek](https://prek.j178.dev/installation/) and [cargo-deny]
 | Run the Rust tests | `cargo test-all` |
 | Run the Go tests | `go -C go test ./...` |
 | Check the dependencies | `cargo deny check` |
+| Check the dependencies of the fuzz targets | `cargo deny --manifest-path fuzz/Cargo.toml --all-features --locked check` |
 
 ### Development Container
 
@@ -137,6 +138,7 @@ If cargo-fuzz is missing, the command prints how to install it. rustup installs 
 - libFuzzer writes the input of a crash to `fuzz/artifacts/`. Fix the decoder, and add a unit test that holds the input. Do not commit the file.
 - `make format` and the Git hook do not format these files. Run `cargo fmt` in `fuzz/`.
 - Clippy does not examine these files. `make fuzz` shows the compiler warnings, and CI denies them.
+- Raise the nightly version in `fuzz/rust-toolchain.toml` by hand, to one that is at least 14 days old. Dependabot does not propose it, because it always selects the newest one.
 
 The [Fuzz workflow](.github/workflows/fuzz.yml) runs each target for a short time on each change, and for longer each week. After a crash, the run has the input as an artifact.
 

@@ -37,10 +37,10 @@ help:
 	@echo "  format       - Format the Rust code"
 	@echo "  fuzz         - Run one fuzz target (TARGET=$(TARGET), SECONDS=$(SECONDS), needs cargo-fuzz)"
 	@echo "  links        - Check the links in the documents (needs lychee, sends a request to each site)"
-	@echo "  lint         - Run the prek hooks and fix issues (formatting, linting, etc)"
+	@echo "  lint         - Run the prek hooks and cargo lint-core, and fix issues (formatting, linting, etc)"
 	@echo "  msrv         - Check the workspace with the minimum Rust version ($(MSRV))"
 	@echo "  package      - Build the tase2 package, and check that it has the license"
-	@echo "  prek         - Alias for 'lint'"
+	@echo "  prek         - Run only the prek hooks of 'lint'"
 	@echo "  test         - Run the Rust tests (cargo test-all), and the Go tests if Go is installed"
 	@echo ""
 	@echo "Go module (each target runs the same target of go/Makefile):"
@@ -83,7 +83,9 @@ links:
 	$(call check-command,lychee,Please install lychee (https://lychee.cli.rs))
 	prek run --all-files --hook-stage manual lychee
 
+# No hook runs `cargo lint-core`. CI runs it in ci.yml, so `check` does not.
 lint: prek
+	cargo lint-core
 
 prek:
 	$(call check-command,prek,Please install prek (run 'make install-dev' or see https://prek.j178.dev/installation/))
@@ -121,6 +123,8 @@ deny:
 	cargo deny --manifest-path fuzz/Cargo.toml --all-features --locked check
 
 # --allow-dirty: `make all` runs before the commit. CI has a clean checkout.
+# Cargo warns that tests/capture_replay.rs is not in the package. That is correct:
+# the test reads the reference capture, which is outside the package.
 package:
 	cargo package -p tase2 --locked --allow-dirty
 	cargo package -p tase2 --locked --allow-dirty --list | grep -qx LICENSE
