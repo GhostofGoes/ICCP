@@ -38,8 +38,8 @@ use super::variable::{
     AccessResults, DataAccessError, VariableAccess, decode_access_results, decode_variable_access,
 };
 use super::{
-    CONFIRMED_RESPONSE, INVOKE_ID, UNCONFIRMED, count_items, decode_null, decoded_items,
-    flag_field, integer_field, layout, mms_error, only_element, read_next, read_required,
+    CONFIRMED_RESPONSE, INVOKE_ID, UNCONFIRMED, count_items, decoded_items, flag_field,
+    integer_field, layout, mms_error, null_field, only_element, read_next, read_required,
     skip_unknown_fields,
 };
 use crate::ber::fields::{Layout, read_fields};
@@ -460,9 +460,7 @@ fn decode_write_result(
 ) -> Result<WriteResult, DecodeError> {
     match tlv.tag {
         FAILURE => integer_field(tlv).map(|code| WriteResult::Failure(DataAccessError(code))),
-        SUCCESS => decode_null(tlv.content)
-            .map(|()| WriteResult::Success)
-            .map_err(|kind| mms_error(kind, tlv.offset)),
+        SUCCESS => null_field(tlv).map(|()| WriteResult::Success),
         _ => Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset)),
     }
 }

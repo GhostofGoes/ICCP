@@ -26,8 +26,8 @@
 
 use super::name::{Identifier, ObjectName, decode_explicit_name, decode_identifier};
 use super::{
-    SEQUENCE, count_items, decode_null, decode_only, decoded_items, flag_field, layout, mms_error,
-    only_element, read_required, skip_unknown_fields,
+    SEQUENCE, count_items, decode_null, decode_only, decoded_items, flag_field, integer_field,
+    layout, mms_error, only_element, read_required, skip_unknown_fields, unsigned_field,
 };
 use crate::ber::fields::{Layout, read_fields};
 use crate::ber::{Budget, Reader, Tag, Tlv, Writer, decode_bool, decode_integer, decode_unsigned};
@@ -394,8 +394,7 @@ fn decode_array<'a>(
     let (elements, element) = elements.zip(element).ok_or(missing)?;
     Ok(TypeSpecification::Array {
         packed: flag_field(packed)?,
-        elements: decode_unsigned(elements.content)
-            .map_err(|kind| mms_error(kind, elements.offset))?,
+        elements: unsigned_field(&elements)?,
         element: decode_nested(&element, &fields, ctx)?,
     })
 }
@@ -439,10 +438,7 @@ fn decode_floating_point<'a>(
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<TypeSpecification<'a>, DecodeError> {
     let mut fields = parent.enter(tlv)?;
-    let mut width = || {
-        let width = read_required(&mut fields, tlv, WIDTH)?;
-        decode_integer(width.content).map_err(|kind| mms_error(kind, width.offset))
-    };
+    let mut width = || integer_field(&read_required(&mut fields, tlv, WIDTH)?);
     let (format_width, exponent_width) = (width()?, width()?);
     skip_unknown_fields(&mut fields, ctx)?;
     Ok(TypeSpecification::FloatingPoint {

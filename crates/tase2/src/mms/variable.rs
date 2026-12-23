@@ -35,10 +35,10 @@
 use super::data::{Data, decode_data};
 use super::name::{ObjectName, decode_explicit_name};
 use super::{
-    SEQUENCE, count_items, decoded_items, mms_error, null_field, only_element, read_next,
-    skip_unknown_fields, undecoded, unsigned_field,
+    SEQUENCE, count_items, decoded_items, integer_field, mms_error, null_field, only_element,
+    read_next, skip_unknown_fields, undecoded, unsigned_field,
 };
-use crate::ber::{Budget, Reader, Tag, Tlv, Writer, decode_integer};
+use crate::ber::{Budget, Reader, Tag, Tlv, Writer};
 use crate::dialect::DecodeCtx;
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError};
 
@@ -532,9 +532,7 @@ fn decode_access_result<'a>(
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<AccessResult<'a>, DecodeError> {
     if tlv.tag == FAILURE {
-        return decode_integer(tlv.content)
-            .map(|code| AccessResult::Failure(DataAccessError(code)))
-            .map_err(|kind| mms_error(kind, tlv.offset));
+        return integer_field(tlv).map(|code| AccessResult::Failure(DataAccessError(code)));
     }
     decode_data(tlv, parent, ctx).map(AccessResult::Success)
 }
