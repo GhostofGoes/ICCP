@@ -2,7 +2,8 @@
 
 //! Decodes an MMS PDU, and visits each item in its views, down to each value. A PDU that decodes
 //! must also encode, and decode again to the same value. The same applies to each item, except an
-//! object identifier.
+//! object identifier. If a name of an item is not standard, the function that makes a view of the
+//! item must report a deviation.
 //!
 //! The first octet of the input selects the mode: even is strict, and odd is tolerant.
 
@@ -22,7 +23,7 @@ use tase2::mms::read_write::{WriteResult, WriteResults};
 use tase2::mms::service::{Request, Response, UnconfirmedService};
 use tase2::mms::types::{Component, Components, TypeRef, TypeSpecification};
 use tase2::mms::variable::{
-    AccessResult, AccessResults, VariableAccess, VariableEntry, VariableList,
+    AccessResult, AccessResults, VariableAccess, VariableEntry, VariableList, VariableSpecification,
 };
 use tase2::mms::{self, Pdu};
 
@@ -76,7 +77,7 @@ impl First {
         value: T,
         encode: fn(&T, &mut Writer<'_>) -> Result<(), EncodeError>,
         is_same: impl Fn(&[u8], &mut DecodeCtx<'_>) -> Result<bool, DecodeError>,
-    ) {
+    ) -> Vec<Deviation> {
         let mut buf = vec![0; self.space];
         let mut writer = Writer::new(&mut buf);
         encode(&value, &mut writer).unwrap();
@@ -90,7 +91,17 @@ impl First {
         assert!(adds_none, "{:?}, then {deviations:?}", self.deviations);
         let (in_strict, _) = decode(Mode::Strict, octets, &is_same);
         assert_eq!(in_strict.ok(), deviations.is_empty().then_some(true));
+        deviations
     }
+}
+
+/// Asserts that a name that is not standard has a deviation.
+fn assert_reported(deviations: &[Deviation], name: &ObjectName<'_>) {
+    let is_standard = match name {
+        ObjectName::VmdSpecific(name) | ObjectName::AaSpecific(name) => name.is_standard(),
+        ObjectName::DomainSpecific { domain, item } => domain.is_standard() && item.is_standard(),
+    };
+    assert!(is_standard || !deviations.is_empty(), "{name:?}");
 }
 
 fn visit_pdu(first: &First, pdu: &Pdu<'_>) {
@@ -120,9 +131,10 @@ fn visit_request(first: &First, request: &Request<'_>) {
         Request::DeleteNamedVariableList(delete) => {
             if let Some(names) = &delete.names {
                 visit(names.iter(), names.len(), |name| {
-                    first.round_trip(name, ObjectName::encode, |octets, ctx| {
+                    let reported = first.round_trip(name, ObjectName::encode, |octets, ctx| {
                         Ok(ObjectNames::from_encoded(octets, ctx)?.iter().eq([name]))
                     });
+                    assert_reported(&reported, &name);
                 });
             }
         }
@@ -134,9 +146,10 @@ fn visit_response(first: &First, response: &Response<'_>) {
     match response {
         Response::GetNameList(list) => {
             visit(list.identifiers.iter(), list.identifiers.len(), |name| {
-                first.round_trip(name, Identifier::encode, |octets, ctx| {
+                let reported = first.round_trip(name, Identifier::encode, |octets, ctx| {
                     Ok(Identifiers::from_encoded(octets, ctx)?.iter().eq([name]))
                 });
+                assert_eq!(reported.is_empty(), name.is_standard(), "{name:?}");
             });
         }
         Response::Identify(identify) => {
@@ -175,9 +188,12 @@ fn visit_access(first: &First, access: &VariableAccess<'_>) {
 
 fn visit_variables(first: &First, variables: &VariableList<'_>) {
     visit(variables.iter(), variables.len(), |entry| {
-        first.round_trip(entry, VariableEntry::encode, |octets, ctx| {
+        let reported = first.round_trip(entry, VariableEntry::encode, |octets, ctx| {
             Ok(VariableList::from_encoded(octets, ctx)?.iter().eq([entry]))
         });
+        if let VariableSpecification::Name(name) = &entry.variable {
+            assert_reported(&reported, name);
+        }
     });
 }
 
@@ -210,18 +226,22 @@ fn visit_data(first: &First, data: Data<'_>) {
 }
 
 fn visit_type(first: &First, ty: TypeSpecification<'_>) {
-    first.round_trip(ty, TypeSpecification::encode, |octets, ctx| {
+    let reported = first.round_trip(ty, TypeSpecification::encode, |octets, ctx| {
         Ok(TypeRef::from_encoded(octets, ctx)?.get() == ty)
     });
     match ty {
+        TypeSpecification::TypeName(name) => assert_reported(&reported, &name),
         TypeSpecification::Array { element, .. } => visit_nested_type(first, element),
         TypeSpecification::Structure { components, .. } => {
             visit(components.iter(), components.len(), |component| {
-                first.round_trip(component, Component::encode, |octets, ctx| {
+                let reported = first.round_trip(component, Component::encode, |octets, ctx| {
                     Ok(Components::from_encoded(octets, ctx)?
                         .iter()
                         .eq([component]))
                 });
+                if let Some(name) = component.name {
+                    assert!(name.is_standard() || !reported.is_empty(), "{name:?}");
+                }
                 visit_nested_type(first, component.ty);
             });
         }
