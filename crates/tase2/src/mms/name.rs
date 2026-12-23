@@ -65,8 +65,9 @@ impl<'a> Identifier<'a> {
         str::from_utf8(self.0).ok()
     }
 
-    /// Returns `true` if the identifier has 1 to 32 octets, if each one is a letter, a digit, `$`,
-    /// or `_`, and if the first one is not a digit. A letter is one of `A` to `Z` and `a` to `z`.
+    /// Returns `true` for a standard identifier, which has 1 to 32 octets. Each one is a letter, a
+    /// digit, `$`, or `_`, and the first one is not a digit. A letter is one of `A` to `Z` and `a`
+    /// to `z`.
     #[must_use]
     pub fn is_standard(&self) -> bool {
         (1..=MAX_IDENTIFIER_LEN).contains(&self.0.len()) && first_wrong_octet(self.0).is_none()
@@ -114,7 +115,8 @@ pub enum ObjectName<'a> {
         /// The name of the object in the domain.
         item: Identifier<'a>,
     },
-    /// The name of an object of one application association (AA) (`82`).
+    /// The name of an object of one application association (AA) (`82`). The sources disagree on
+    /// the form of this name, and the decoder accepts the primitive form only.
     AaSpecific(Identifier<'a>),
 }
 

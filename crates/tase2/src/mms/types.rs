@@ -114,7 +114,8 @@ pub enum TypeSpecification<'a> {
     Unsigned(u64),
     /// A floating-point value (`A7`). One source does not have this type.
     FloatingPoint {
-        /// The number of bits of the value: the sign, the exponent, and the fraction.
+        /// The number of bits of the value: the sign, the exponent, and the fraction. The sources
+        /// disagree on this rule, and the decoder gives the number of the PDU.
         format_width: i64,
         /// The number of bits of the exponent.
         exponent_width: i64,
@@ -246,7 +247,8 @@ impl<'a> Components<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Component<'a> {
-    /// The name.
+    /// The name. The sources disagree on the form of this field, and the decoder accepts the
+    /// primitive form only.
     pub name: Option<Identifier<'a>>,
     /// The type.
     pub ty: TypeRef<'a>,

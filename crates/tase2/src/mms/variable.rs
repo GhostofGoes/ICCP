@@ -66,7 +66,8 @@ const FAILURE: Tag = Tag::context(0);
 
 /// The code of the error that a server gives for a variable.
 ///
-/// Each code decodes, so a peer can send one that has no constant here.
+/// Each code decodes, so a peer can send one that has no constant here. The constants follow one
+/// source, and the project did not compare them with a second one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DataAccessError(pub i64);
 
@@ -350,7 +351,7 @@ impl VariableAccess<'_> {
     reason = "an access gives an error or a value, and there is no third result"
 )]
 pub enum AccessResult<'a> {
-    /// The code of the error (`80`).
+    /// The code of the error (`80`). Only one source gives this tag.
     Failure(DataAccessError),
     /// The value of the variable. It has one of the tags of [`Data`].
     Success(Data<'a>),
@@ -358,6 +359,9 @@ pub enum AccessResult<'a> {
 
 impl AccessResult<'_> {
     /// Writes the result in front of the octets that the writer holds.
+    ///
+    /// The function does not examine the value. A decoder can reject the result, for example if a
+    /// bit string has more than 7 unused bits.
     ///
     /// # Errors
     ///

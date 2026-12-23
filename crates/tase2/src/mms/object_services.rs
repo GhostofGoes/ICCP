@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The services that are about objects and not about their values: the name list, Identify, the
-//! attributes of a variable, the named lists of variables, and the event notification.
+//! The services that are about objects and not about their values. They are the name list,
+//! Identify, the attributes of a variable, the named lists of variables, and the event
+//! notification.
 //!
 //! In TASE.2, a data set is a named list of variables. To answer a name list request, write the
 //! names in reverse order, and make a list from their octets:
@@ -211,7 +212,8 @@ pub struct GetNameListRequest<'a> {
     pub object_class: ObjectClass,
     /// The scope of the objects.
     pub scope: Scope<'a>,
-    /// The last name that the client has, if it asks for the next part of a list.
+    /// The last name that the client has, if it asks for the next part of a list. The sources
+    /// disagree on the form of this field, and the decoder accepts the primitive form only.
     pub continue_after: Option<Identifier<'a>>,
 }
 
@@ -240,8 +242,8 @@ pub struct Identifiers<'a> {
 
 /// The answer to an Identify request: the product of the server.
 ///
-/// The decoder does not examine the characters of the three strings. The sources disagree on the
-/// form of a string, and the decoder accepts the primitive form only.
+/// The decoder does not examine the characters of the three strings. It accepts only the primitive
+/// form, which a real product sends. One source has a different form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct IdentifyResponse<'a> {
@@ -2041,7 +2043,7 @@ mod tests {
             (0xA1, 0xA2, &[0xA0, 0xA1, 0xA2, 0x83]),
             (0xA1, 0xA6, &[0xA0, 0x81, 0x82]),
             (0xA1, 0xAC, &[0xA0, 0x81]),
-            // One source wraps the name of the domain, with the tag `A2`.
+            // Two sources wrap the name of the domain, with the tag `A2`.
             (0xA0, 0xAD, &[0xA0, 0x81, 0xA2]),
             (0xA1, 0xAD, &[0xA0, 0xA1]),
             (

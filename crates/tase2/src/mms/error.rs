@@ -346,6 +346,10 @@ impl ServiceError<'_> {
 pub struct Reject {
     /// The invoke ID of the PDU that the peer does not accept. It can be absent, for example if the
     /// type of that PDU is not known.
+    ///
+    /// In the tolerant mode, `None` can also mean that the decoder skipped this field, because it
+    /// comes after the reason. The decoder then reports [`Deviation::UnknownField`] with the tag
+    /// number 0.
     pub original_invoke_id: Option<u32>,
     /// The tag number of the reason, from 1 to 11. Except for `pdu-error`, it gives the type of the
     /// PDU that the peer does not accept.

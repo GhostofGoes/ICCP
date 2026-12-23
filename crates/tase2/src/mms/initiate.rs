@@ -73,8 +73,8 @@ const DETAIL_FIELDS: Layout<3> = Layout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Initiate<'a> {
-    /// The maximum size of an MMS PDU, in octets. The request has the value of the calling peer,
-    /// and the response has the value of the called peer.
+    /// The maximum size of an MMS PDU, in octets. Only one source gives the unit. The request has
+    /// the value of the calling peer, and the response has the value of the called peer.
     pub local_detail: Option<i64>,
     /// The maximum number of outstanding services for the calling peer.
     pub max_outstanding_calling: i64,

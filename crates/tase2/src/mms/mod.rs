@@ -81,10 +81,11 @@
 //!
 //! # Rules of the decoders
 //!
-//! - An element has one accepted form. An element that holds other elements, for example a
-//!   structure or a domain-specific name, is constructed. Each other element is primitive. X.690
-//!   also permits a string in the constructed form, but a borrowed value cannot hold it. The
-//!   decoders do not support that form.
+//! - An element has one accepted form. The exceptions are a [`RawElement`], a field that the
+//!   decoder skips, and an element inside a part that the decoder does not decode. An element that
+//!   holds other elements, for example a structure or a domain-specific name, is constructed. Each
+//!   other element is primitive. X.690 also permits a string in the constructed form, but a
+//!   borrowed value cannot hold it. The decoders do not support that form.
 //! - Both modes accept an indefinite length, and a definite length with at most four octets after
 //!   the first one. They also accept a boolean with any octet that is not zero, and an integer that
 //!   is not in its shortest form.
@@ -99,16 +100,16 @@
 //!   [`Deviation::MmsIdentifierTooLong`]. One with another octet, or with a digit at the start, is
 //!   the deviation [`Deviation::MmsIdentifierCharacter`].
 //! - The fields of a confirmed request, a confirmed response, an unconfirmed PDU, and a reject have
-//!   fixed positions. The same applies to a write request, an information report, a request that
-//!   defines a list of variables, a domain-specific name, a floating-point type, and an entry of a
-//!   list of variables. After the last required field, each element that is not the next field is
-//!   the deviation [`Deviation::UnknownField`], and the tolerant mode skips it. Each element after
-//!   an unknown one is also unknown, for example an alternate access. A second reason in a reject
-//!   is the one exception: it is always an error.
+//!   fixed positions. The same applies to a write request, an information report, and a request
+//!   that defines a list of variables. It also applies to a domain-specific name, a floating-point
+//!   type, and an entry of a list of variables. After the last required field, each element that is
+//!   not the next field is the deviation [`Deviation::UnknownField`], and the tolerant mode skips
+//!   it. Each element after an unknown one is also unknown, for example an alternate access. A
+//!   second reason in a reject is the one exception: it is always an error.
 //! - In a confirmed error, a cancel error, a service error, an initiate PDU, and its detail, each
 //!   field has its own tag. The same applies to a read request, a read response, the type of an
-//!   array, the type of a structure, a component, and the other sequences of the module
-//!   [`object_services`]. A field with another tag is also the deviation
+//!   array, the type of a structure, and a component. It also applies to each other sequence of the
+//!   module [`object_services`]. A field with another tag is also the deviation
 //!   [`Deviation::UnknownField`]. A field that comes after a later one, or after an equal one, is
 //!   the deviation [`Deviation::FieldOrder`].
 //! - An invoke ID and a modifier position have a value from 0 to 4,294,967,295. The sources
@@ -118,26 +119,31 @@
 //! - Each other service is a [`RawElement`], and the detail of a service too. If such an element is
 //!   constructed, its content must be a series of complete BER elements at each level.
 //! - The decoder does not compare the count of variables with the count of values or results. A
-//!   server can send fewer values in a report than its data set has members.
+//!   server can send fewer values in a report than its data set has members. Only one source shows
+//!   this for a report with the name of the data set.
 //! - The detail of an initiate PDU can have three later fields, with the tag numbers 3, 4, and 5.
 //!   The attributes of a variable can have two, with the numbers 3 and 4. The attributes of a list
-//!   of variables can have one, with the number 2. Only one source has these fields. The decoder
-//!   skips them and reports nothing.
+//!   of variables can have one, with the number 2. Only one source has these fields. If they come
+//!   last and in this order, the decoder skips them and reports nothing.
+//! - The decoder reads the content of a field that it skips only to find the end of an indefinite
+//!   length. Malformed content of a field with a definite length is therefore not an error.
 //! - A name list response with no field `moreFollows` means that more names follow.
 //! - The sources have two layouts for the condition name of an event notification. The decoder
 //!   accepts both, and [`EventCondition`](object_services::EventCondition) records the layout.
 //! - The class of a service error has a context tag. A universal tag with a number from 1 to 12 is
 //!   the deviation [`Deviation::MmsErrorClassNotContext`].
 //! - The decoders do not decode the modifiers of a request, an alternate access, a variable
-//!   description, a scattered access, the action result of an event, or the service-specific
-//!   information of an error. They give the octets of such a part, which must be a series of
-//!   complete BER elements at each level.
+//!   description, or a scattered access. The same applies to the action result of an event and to
+//!   the service-specific information of an error. The decoders give the octets of such a part,
+//!   which must be a series of complete BER elements at each level.
 //! - The nesting of types has no limit of its own, and [`Limits::max_ber_depth`] bounds it. By
 //!   default, a type in a PDU can have seven nested structures around a type with a primitive
 //!   encoding, for example a boolean. Around a floating-point type, an array of booleans, or the
-//!   name of a type, the maximum is six.
-//! - The decoders do not judge the other values, for example the characters of a string, the time
-//!   of day in a binary time, the size in a type, or the version of MMS.
+//!   name of a type, the maximum is six. These numbers apply to the input of [`decode`]. If a PDU
+//!   on a connection has indefinite lengths, the levels of the lower layers can also count. The
+//!   maximum can then be as low as four.
+//! - The decoders do not judge the other values. Examples are the characters of a string, the time
+//!   of day in a binary time, the size in a type, and the version of MMS.
 //!
 //! The tolerant mode can report a deviation and then return an error.
 //!
@@ -157,8 +163,8 @@
 //!   - A value is not valid, for example an unsigned integer that is negative.
 //!   - An identifier has no octet.
 //!   - A required field is missing. The offset is the position of the element that must hold it.
-//!   - A field with its own tag occurs more than one time. The strict mode rejects the deviation
-//!     [`Deviation::FieldOrder`] instead.
+//!   - A field that the decoder reads and that has its own tag occurs more than one time. The
+//!     strict mode rejects the deviation [`Deviation::FieldOrder`] instead.
 //!   - An element with an explicit tag does not hold exactly one element.
 //!   - A reject has a second reason.
 //! - [`DecodeErrorKind::DepthExceeded`] if data is nested deeper than
@@ -296,7 +302,8 @@ pub enum Pdu<'a> {
     ConcludeRequest,
     /// The peer agrees to end the association (`8C`).
     ConcludeResponse,
-    /// The peer does not agree to end the association (`AD`).
+    /// The peer does not agree to end the association (`AD`). The sources disagree on this octet,
+    /// and the decoder accepts only `AD`.
     ConcludeError(ServiceError<'a>),
 }
 
@@ -309,6 +316,10 @@ pub struct ConfirmedRequest<'a> {
     pub invoke_id: u32,
     /// The content of the list of modifiers, which the decoder does not decode. A modifier attaches
     /// the request to an event condition or to a semaphore.
+    ///
+    /// In the tolerant mode, `None` can also mean that the decoder skipped this field, because it
+    /// comes after the service. The decoder then reports [`Deviation::UnknownField`] with the tag
+    /// number 16.
     pub modifiers: Option<&'a [u8]>,
     /// The service.
     pub service: Request<'a>,
@@ -393,17 +404,18 @@ impl Pdu<'_> {
     /// The function writes a definite length, and an integer in its shortest form. It does not
     /// change the octets of the items of a list, or of a part that the decoder does not decode.
     ///
-    /// The function does not examine the parts that it writes as octets, or the tag of a
-    /// [`RawElement`]. A decoder can reject the result, for example if a service has a universal
-    /// tag.
+    /// The function does not examine the names, the bit strings, or the parts that it writes as
+    /// octets. A [`RawElement`] can have any tag except the universal tag 0. A decoder can reject
+    /// the result, for example if a name has no octet or if a bit string has 8 unused bits.
     ///
     /// # Errors
     ///
     /// A call that returns an error adds no octets.
     ///
-    /// - [`EncodeError::InvalidValue`] if the class of a service error is not from 0 to 12, or if
-    ///   the category of a reject is not from 1 to 11. Also if a [`RawElement`] has the universal
-    ///   tag 0.
+    /// - [`EncodeError::InvalidValue`] in these cases:
+    ///   - The class of a service error is not from 0 to 12.
+    ///   - The category of a reject is not from 1 to 11.
+    ///   - A [`RawElement`] has the universal tag 0.
     /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
     /// - [`EncodeError::ValueTooLarge`] if an element has more than `u32::MAX` octets.
     pub fn encode(&self, w: &mut Writer<'_>) -> Result<(), EncodeError> {

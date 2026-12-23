@@ -210,7 +210,7 @@ impl<'a> Data<'a> {
     /// change the octets of the members of a structure or an array.
     ///
     /// The function does not examine the value. A decoder can reject the result, for example if the
-    /// value is nested too deep or if a bit string has more than 7 unused bits.
+    /// value is nested too deep or a bit string has more than 7 unused bits.
     ///
     /// # Errors
     ///

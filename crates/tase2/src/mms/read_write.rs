@@ -78,7 +78,7 @@ const SUCCESS: Tag = Tag::context(1);
 #[non_exhaustive]
 pub struct ReadRequest<'a> {
     /// Is `true` if the client asks for the variable access in the response. If the PDU does not
-    /// have the field, the value is `false`.
+    /// have the field, the value is `false`. Only one source gives the tag and the default value.
     pub specification_with_result: bool,
     /// The variables to read.
     pub access: VariableAccess<'a>,
@@ -88,7 +88,8 @@ pub struct ReadRequest<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ReadResponse<'a> {
-    /// The variable access of the request, if the server repeats it.
+    /// The variable access of the request, if the server repeats it. Only one source gives the tag
+    /// of this field.
     pub access: Option<VariableAccess<'a>>,
     /// The result for each variable. The decoder does not compare their count with the count of
     /// variables.
@@ -126,7 +127,8 @@ pub struct InformationReport<'a> {
     /// - A list with one variable, which has the name of a data set.
     pub access: VariableAccess<'a>,
     /// The values of the variables. The decoder does not compare their count with the count of
-    /// variables: a server can send fewer values than its data set has members.
+    /// variables: a server can send fewer values than its data set has members. Only one source
+    /// shows this for a report with the name of the data set.
     pub results: AccessResults<'a>,
 }
 
@@ -139,7 +141,7 @@ pub struct InformationReport<'a> {
     reason = "a write fails or succeeds, and there is no third result"
 )]
 pub enum WriteResult {
-    /// The code of the error (`80`).
+    /// The code of the error (`80`). Only one source gives this tag.
     Failure(DataAccessError),
     /// The variable has the new value (`81`).
     Success,
@@ -307,7 +309,7 @@ impl<'a> WriteResults<'a> {
 /// Wraps the access results that the writer holds in an unconfirmed PDU with an information report.
 ///
 /// All octets of the writer become the list of results. Write the last result first, with
-/// [`AccessResult::encode`]. The function does not examine the results.
+/// [`AccessResult::encode`]. The function does not examine the results or the variable access.
 ///
 /// The octets are those of [`Pdu::encode`](super::Pdu::encode) for a report with no detail.
 ///

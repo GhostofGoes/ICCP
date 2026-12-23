@@ -205,8 +205,8 @@ pub enum Event<'a> {
     PresentationAbort(presentation::Abort<'a>),
     /// An APDU of ACSE.
     Acse(Apdu<'a>),
-    /// An MMS PDU, which is the value of a presentation data value in the context of MMS, or the
-    /// user information of an APDU of ACSE.
+    /// An MMS PDU. It is the value of a presentation data value in the context of MMS, or the user
+    /// information of an APDU of ACSE.
     Mms(Pdu<'a>),
 }
 
