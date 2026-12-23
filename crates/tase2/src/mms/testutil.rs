@@ -8,24 +8,32 @@ use proptest::collection::{SizeRange, vec};
 use proptest::option;
 use proptest::prelude::*;
 
-use super::data::{Data, DataList};
+use super::data::{BinaryTime, Data, DataList};
 use super::error::{Reject, ServiceError};
 use super::initiate::Initiate;
 use super::name::{Identifier, ObjectName};
+use super::object_services::{
+    AttributesRequest, AttributesResponse, DefineListRequest, DeleteListRequest,
+    DeleteListResponse, EventCondition, EventNotification, EventTime, GetNameListRequest,
+    GetNameListResponse, Identifiers, IdentifyResponse, ListAttributesResponse, ObjectClass,
+    ObjectNames, Oids, Scope,
+};
 use super::read_write::{
     InformationReport, ReadRequest, ReadResponse, WriteRequest, WriteResponse, WriteResult,
     WriteResults,
 };
 use super::service::{Request, Response, UnconfirmedService};
+use super::types::{Component, Components, TypeRef, TypeSpecification as Type};
 use super::variable::{
     AccessResult, AccessResults, Address, DataAccessError, VariableAccess, VariableEntry,
     VariableList, VariableSpecification,
 };
-use super::{DecodeItem, Pdu, decode, mms_error};
-use crate::ber::{BitString, Budget, Reader, Writer};
+use super::{ConfirmedRequest, ConfirmedResponse, DecodeItem, Pdu, decode, mms_error};
+use crate::ber::{BitString, Budget, Reader, Tag, Writer};
 use crate::dialect::{DecodeCtx, Deviation, DeviationSink, Mode};
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
 use crate::limits::Limits;
+use crate::testdata::hex;
 
 pub(super) const LIMITS: Limits = Limits::new();
 
@@ -69,6 +77,14 @@ pub(super) fn decode_first<'a, T>(
     let mut reader = Reader::new(input, &budget);
     let first = reader.read()?;
     decode(&first, &reader, ctx)
+}
+
+/// Decodes a PDU that has no deviation, or that gives the same error in both modes.
+#[track_caller]
+pub(super) fn strict(input: &[u8]) -> Result<Pdu<'_>, DecodeError> {
+    let result = run(decode, Mode::Strict, &LIMITS, input).0;
+    assert_both(decode, input, &result);
+    result
 }
 
 /// Asserts that both modes give this result, and that the tolerant mode reports nothing.
@@ -172,6 +188,26 @@ pub(super) fn assert_decodes_again(pdu: &Pdu<'_>) {
     assert_eq!(result.is_ok(), deviations.is_empty(), "{octets:02X?}");
 }
 
+/// Asserts that the octets of a PDU are not longer than the input that decodes to the same PDU.
+///
+/// A delete request is the exception, because the encoder always writes its scope. This field has
+/// three octets, and the two lengths around it can then have one more octet each.
+#[track_caller]
+pub(super) fn assert_not_longer(pdu: &Pdu<'_>, octets: &[u8], input: &[u8]) {
+    let is_delete = matches!(
+        pdu,
+        Pdu::ConfirmedRequest(ConfirmedRequest {
+            service: Request::DeleteNamedVariableList(_),
+            ..
+        })
+    );
+    let more = if is_delete { 5 } else { 0 };
+    assert!(
+        octets.len() <= input.len().saturating_add(more),
+        "{input:02X?}"
+    );
+}
+
 /// Calls `check` with each truncation of the vector, and with each change of one octet.
 pub(super) fn for_each_change(vector: &[u8], check: impl Fn(&[u8])) {
     for cut in 0..=vector.len() {
@@ -249,6 +285,20 @@ pub(super) fn element(tag: u8, content: &[u8]) -> Vec<u8> {
     [&header, content].concat()
 }
 
+/// Returns the octets of a confirmed request (`A0`) or response (`A1`) with the invoke ID 7. The
+/// service starts at the offset 5.
+pub(super) fn confirmed(tag: u8, service: &[u8]) -> Vec<u8> {
+    element(tag, &[&hex!("020107")[..], service].concat())
+}
+
+pub(super) fn request_pdu(service: Request<'_>) -> Pdu<'_> {
+    Pdu::ConfirmedRequest(ConfirmedRequest::new(7, service))
+}
+
+pub(super) fn response_pdu(service: Response<'_>) -> Pdu<'_> {
+    Pdu::ConfirmedResponse(ConfirmedResponse::new(7, service))
+}
+
 /// Returns the octets that a call writes to an empty writer, which has space for 65,536 octets.
 pub(super) fn written(call: impl FnOnce(&mut Writer<'_>) -> Result<(), EncodeError>) -> Vec<u8> {
     let mut buf = vec![0xEE; 65_536];
@@ -289,6 +339,11 @@ pub(super) fn arb_integer() -> impl Strategy<Value = i64> {
     (any::<i64>(), 0..64_u32).prop_map(|(value, shift)| value >> shift)
 }
 
+/// An integer that cannot be negative, whose shortest form can have each length.
+fn arb_unsigned() -> impl Strategy<Value = u64> {
+    (any::<u64>(), 0..64_u32).prop_map(|(value, shift)| value >> shift)
+}
+
 pub(super) fn arb_bits() -> impl Strategy<Value = BitString<'static>> {
     (0..8_u8, arb_static(0..=3)).prop_map(|(unused_bits, bytes)| BitString {
         unused_bits: if bytes.is_empty() { 0 } else { unused_bits },
@@ -323,7 +378,7 @@ pub(super) fn arb_name() -> impl Strategy<Value = ObjectName<'static>> {
 
 fn arb_address() -> impl Strategy<Value = Address<'static>> {
     prop_oneof![
-        (any::<u64>(), 0..64_u32).prop_map(|(value, shift)| Address::Numeric(value >> shift)),
+        arb_unsigned().prop_map(Address::Numeric),
         arb_static(0..=300).prop_map(Address::Symbolic),
         arb_static(0..=300).prop_map(Address::Unconstrained),
     ]
@@ -363,11 +418,14 @@ pub(super) fn arb_result() -> impl Strategy<Value = AccessResult<'static>> {
     ]
 }
 
+fn arb_variables() -> impl Strategy<Value = VariableList<'static>> {
+    vec(arb_entry(), 0..4)
+        .prop_map(|entries| view(&entries, VariableEntry::encode, VariableList::from_encoded))
+}
+
 fn arb_access() -> impl Strategy<Value = VariableAccess<'static>> {
-    let variables = vec(arb_entry(), 0..4)
-        .prop_map(|entries| view(&entries, VariableEntry::encode, VariableList::from_encoded));
     prop_oneof![
-        variables.prop_map(VariableAccess::Variables),
+        arb_variables().prop_map(VariableAccess::Variables),
         arb_name().prop_map(VariableAccess::ListName),
     ]
 }
@@ -410,6 +468,216 @@ pub(super) fn arb_access_response() -> impl Strategy<Value = Response<'static>> 
 pub(super) fn arb_report() -> impl Strategy<Value = UnconfirmedService<'static>> {
     (arb_access(), arb_results()).prop_map(|(access, results)| {
         UnconfirmedService::InformationReport(InformationReport { access, results })
+    })
+}
+
+/// A type that holds no other type.
+fn arb_flat() -> impl Strategy<Value = Type<'static>> {
+    prop_oneof![
+        arb_name().prop_map(Type::TypeName),
+        Just(Type::Boolean),
+        arb_integer().prop_map(Type::BitString),
+        arb_unsigned().prop_map(Type::Integer),
+        arb_unsigned().prop_map(Type::Unsigned),
+        (arb_integer(), arb_integer()).prop_map(|(format_width, exponent_width)| {
+            Type::FloatingPoint {
+                format_width,
+                exponent_width,
+            }
+        }),
+        arb_integer().prop_map(Type::OctetString),
+        arb_integer().prop_map(Type::VisibleString),
+        Just(Type::GeneralizedTime),
+        any::<bool>().prop_map(Type::BinaryTime),
+        arb_unsigned().prop_map(Type::Bcd),
+        Just(Type::ObjectIdentifier),
+        arb_integer().prop_map(Type::MmsString),
+        Just(Type::UtcTime),
+    ]
+}
+
+/// Returns a nested type with the octets of this type. The test does not free them.
+fn nested_of(ty: &Type<'_>) -> TypeRef<'static> {
+    let octets = written(|w| ty.encode(w)).leak();
+    let nested = run(TypeRef::from_encoded, Mode::Tolerant, &LIMITS, octets).0;
+    let nested = nested.unwrap();
+    assert_eq!(nested.get(), *ty);
+    nested
+}
+
+/// A type with at most `depth` arrays and structures around another type.
+pub(super) fn arb_type(depth: u32) -> impl Strategy<Value = Type<'static>> {
+    arb_flat().prop_recursive(depth, 16, 3, |ty| {
+        let array = (any::<bool>(), any::<u64>(), ty.clone());
+        let component = (option::of(arb_identifier()), ty);
+        let structure = (any::<bool>(), vec(component, 0..=3));
+        prop_oneof![
+            array.prop_map(|(packed, elements, ty)| Type::Array {
+                packed,
+                elements,
+                element: nested_of(&ty),
+            }),
+            structure.prop_map(|(packed, components)| {
+                let items = components.iter();
+                let items = items.map(|(name, ty)| Component::new(*name, nested_of(ty)));
+                let items: Vec<_> = items.collect();
+                let components = view(&items, Component::encode, Components::from_encoded);
+                assert!(components.iter().eq(items));
+                Type::Structure { packed, components }
+            }),
+        ]
+    })
+}
+
+/// An object identifier, as an element.
+fn arb_oid() -> impl Strategy<Value = Vec<u8>> {
+    let first_two = prop_oneof![(0..2_u64, 0..40_u64), (Just(2), 0..=u64::MAX - 80)];
+    (first_two, vec(arb_unsigned(), 0..4)).prop_map(|((root, second), rest)| {
+        let arcs = [&[root, second], &rest[..]].concat();
+        written(|w| w.oid(Tag::universal(6), &arcs))
+    })
+}
+
+/// A request of the module `object_services`.
+pub(super) fn arb_object_request() -> impl Strategy<Value = Request<'static>> {
+    let class = prop_oneof![
+        arb_integer().prop_map(ObjectClass::Basic),
+        arb_integer().prop_map(ObjectClass::Additional),
+    ];
+    let scope = prop_oneof![
+        Just(Scope::Vmd),
+        arb_identifier().prop_map(Scope::Domain),
+        Just(Scope::Association),
+    ];
+    let name_list = (class, scope, option::of(arb_identifier())).prop_map(
+        |(object_class, scope, continue_after)| {
+            Request::GetNameList(GetNameListRequest {
+                object_class,
+                scope,
+                continue_after,
+            })
+        },
+    );
+    let attributes = prop_oneof![
+        arb_name().prop_map(AttributesRequest::Name),
+        arb_address().prop_map(AttributesRequest::Address),
+    ];
+    let define = (arb_name(), arb_variables()).prop_map(|(name, variables)| {
+        Request::DefineNamedVariableList(DefineListRequest { name, variables })
+    });
+    let names = vec(arb_name(), 0..4)
+        .prop_map(|names| view(&names, ObjectName::encode, ObjectNames::from_encoded));
+    let delete = (
+        arb_integer(),
+        option::of(names),
+        option::of(arb_identifier()),
+    )
+        .prop_map(|(scope, names, domain)| {
+            Request::DeleteNamedVariableList(DeleteListRequest {
+                scope,
+                names,
+                domain,
+            })
+        });
+    prop_oneof![
+        name_list,
+        Just(Request::Identify),
+        attributes.prop_map(Request::GetVariableAccessAttributes),
+        define,
+        arb_name().prop_map(Request::GetNamedVariableListAttributes),
+        delete,
+    ]
+}
+
+/// A response of the module `object_services`.
+pub(super) fn arb_object_response() -> impl Strategy<Value = Response<'static>> {
+    let names = vec(arb_identifier(), 0..4)
+        .prop_map(|names| view(&names, Identifier::encode, Identifiers::from_encoded));
+    let name_list = (names, any::<bool>()).prop_map(|(identifiers, more_follows)| {
+        Response::GetNameList(GetNameListResponse {
+            identifiers,
+            more_follows,
+        })
+    });
+    let text = || arb_static(0..=300);
+    let syntaxes = vec(arb_oid(), 0..4).prop_map(|oids| {
+        let content = oids.concat().leak();
+        run(Oids::from_encoded, Mode::Strict, &LIMITS, content)
+            .0
+            .unwrap()
+    });
+    let identify = (text(), text(), text(), option::of(syntaxes)).prop_map(
+        |(vendor, model, revision, abstract_syntaxes)| {
+            Response::Identify(IdentifyResponse {
+                vendor,
+                model,
+                revision,
+                abstract_syntaxes,
+            })
+        },
+    );
+    let attributes = (any::<bool>(), option::of(arb_address()), arb_type(2)).prop_map(
+        |(mms_deletable, address, type_specification)| {
+            Response::GetVariableAccessAttributes(AttributesResponse {
+                mms_deletable,
+                address,
+                type_specification,
+            })
+        },
+    );
+    let list_attributes =
+        (any::<bool>(), arb_variables()).prop_map(|(mms_deletable, variables)| {
+            Response::GetNamedVariableListAttributes(ListAttributesResponse {
+                mms_deletable,
+                variables,
+            })
+        });
+    let delete = (arb_unsigned(), arb_unsigned()).prop_map(|(matched, deleted)| {
+        Response::DeleteNamedVariableList(DeleteListResponse { matched, deleted })
+    });
+    prop_oneof![
+        name_list,
+        identify,
+        attributes,
+        Just(Response::DefineNamedVariableList),
+        list_attributes,
+        delete,
+    ]
+}
+
+pub(super) fn arb_event() -> impl Strategy<Value = UnconfirmedService<'static>> {
+    let condition = prop_oneof![
+        arb_name().prop_map(EventCondition::Name),
+        arb_name().prop_map(EventCondition::WrappedName),
+        Just(EventCondition::Undefined),
+    ];
+    let time = prop_oneof![
+        (any::<u32>(), option::of(any::<u16>())).prop_map(|(milliseconds, days)| {
+            EventTime::TimeOfDay(BinaryTime { milliseconds, days })
+        }),
+        arb_unsigned().prop_map(EventTime::SequenceNumber),
+        Just(EventTime::Undefined),
+    ];
+    let required = (arb_name(), condition, arb_unsigned(), time);
+    let options = (
+        option::of(arb_integer()),
+        any::<bool>(),
+        option::of(arb_integer()),
+        option::of(arb_part()),
+    );
+    (required, options).prop_map(|(required, options)| {
+        let (enrollment, condition, severity, transition_time) = required;
+        let (current_state, notification_lost, alarm_acknowledgment_rule, action_result) = options;
+        UnconfirmedService::EventNotification(EventNotification {
+            enrollment,
+            condition,
+            severity,
+            current_state,
+            transition_time,
+            notification_lost,
+            alarm_acknowledgment_rule,
+            action_result,
+        })
     })
 }
 

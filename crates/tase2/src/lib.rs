@@ -6,8 +6,8 @@
 //! start no task. The crate is `no_std` and needs `alloc`.
 //!
 //! The crate decodes and encodes the five layers below MMS. The module [`mms`] decodes and encodes
-//! the MMS PDUs with the services that read, write, and report values. It gives each other service
-//! as octets. The crate has no association and no network I/O.
+//! the MMS PDUs with the services that TASE.2 Blocks 1 to 5 use. It gives each other service as
+//! octets. The crate has no association and no network I/O.
 //!
 //! # Layers
 //!

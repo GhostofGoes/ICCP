@@ -2,14 +2,21 @@
 
 //! MMS (ISO 9506): the PDUs, and the names, the data values, the types, and the errors in them.
 //!
-//! [`decode`] decodes a PDU, and [`Pdu::encode`] writes one. The codec decodes three services:
-//! Read, Write, and the information report. Each other service is a [`RawElement`]. No public
-//! function decodes a name, a variable access, or a service error on its own.
+//! [`decode`] decodes a PDU, and [`Pdu::encode`] writes one. The codec decodes these services:
+//!
+//! - Read, Write, and the information report.
+//! - `GetNameList`, Identify, and `GetVariableAccessAttributes`.
+//! - The three services that define, describe, and delete a named list of variables.
+//! - The event notification.
+//!
+//! Each other service is a [`RawElement`], for example Status. No public function decodes a name, a
+//! variable access, or a service error on its own.
 //!
 //! | Module | Contents |
 //! |---|---|
 //! | [`service`] | The services of the confirmed requests and responses, and of unconfirmed PDUs |
 //! | [`read_write`] | The services that read, write, and report the values of variables |
+//! | [`object_services`] | The services for names, attributes, lists of variables, and events |
 //! | [`name`] | An identifier, and the name of an object in one of three scopes |
 //! | [`data`] | A data value, for example the value of a point |
 //! | [`types`] | A type specification, which describes the type of a variable |
@@ -23,6 +30,7 @@
 //! use tase2::ber::Writer;
 //! use tase2::dialect::{DecodeCtx, Discard, Mode};
 //! use tase2::limits::Limits;
+//! use tase2::mms::service::Request;
 //! use tase2::mms::{self, Pdu};
 //!
 //! let octets = [0xA0, 0x06, 0x02, 0x02, 0x11, 0x4F, 0x82, 0x00];
@@ -32,8 +40,7 @@
 //! let Pdu::ConfirmedRequest(request) = pdu else {
 //!     return Err("the PDU is not a confirmed request".into());
 //! };
-//! // The service 2 is Identify.
-//! assert_eq!((request.invoke_id, request.service.number()), (4431, 2));
+//! assert_eq!((request.invoke_id, request.service), (4431, Request::Identify));
 //!
 //! let mut buf = [0; 16];
 //! let mut writer = Writer::new(&mut buf);
@@ -89,16 +96,18 @@
 //!   [`Deviation::MmsIdentifierTooLong`]. One with another octet, or with a digit at the start, is
 //!   the deviation [`Deviation::MmsIdentifierCharacter`].
 //! - The fields of a confirmed request, a confirmed response, an unconfirmed PDU, and a reject have
-//!   fixed positions. The same applies to a write request, an information report, a domain-specific
-//!   name, a floating-point type, and an entry of a list of variables. After the last required
-//!   field, each element that is not the next field is the deviation [`Deviation::UnknownField`],
-//!   and the tolerant mode skips it. Each element after an unknown one is also unknown, for example
-//!   an alternate access. A second reason in a reject is the one exception: it is always an error.
+//!   fixed positions. The same applies to a write request, an information report, a request that
+//!   defines a list of variables, a domain-specific name, a floating-point type, and an entry of a
+//!   list of variables. After the last required field, each element that is not the next field is
+//!   the deviation [`Deviation::UnknownField`], and the tolerant mode skips it. Each element after
+//!   an unknown one is also unknown, for example an alternate access. A second reason in a reject
+//!   is the one exception: it is always an error.
 //! - In a confirmed error, a cancel error, a service error, an initiate PDU, and its detail, each
 //!   field has its own tag. The same applies to a read request, a read response, the type of an
-//!   array, the type of a structure, and a component. A field with another tag is also the
-//!   deviation [`Deviation::UnknownField`]. A field that comes after a later one, or after an equal
-//!   one, is the deviation [`Deviation::FieldOrder`].
+//!   array, the type of a structure, a component, and the other sequences of the module
+//!   [`object_services`]. A field with another tag is also the deviation
+//!   [`Deviation::UnknownField`]. A field that comes after a later one, or after an equal one, is
+//!   the deviation [`Deviation::FieldOrder`].
 //! - An invoke ID and a modifier position have a value from 0 to 4,294,967,295. The sources
 //!   disagree on the largest invoke ID.
 //! - At the place of a service, each element with a context tag is the service. If it has the
@@ -108,12 +117,18 @@
 //! - The decoder does not compare the count of variables with the count of values or results. A
 //!   server can send fewer values in a report than its data set has members.
 //! - The detail of an initiate PDU can have three later fields, with the tag numbers 3, 4, and 5.
-//!   Only one source has them. The decoder skips them and reports nothing.
+//!   The attributes of a variable can have two, with the numbers 3 and 4. The attributes of a list
+//!   of variables can have one, with the number 2. Only one source has these fields. The decoder
+//!   skips them and reports nothing.
+//! - A name list response with no field `moreFollows` means that more names follow.
+//! - The sources have two layouts for the condition name of an event notification. The decoder
+//!   accepts both, and [`EventCondition`](object_services::EventCondition) records the layout.
 //! - The class of a service error has a context tag. A universal tag with a number from 1 to 12 is
 //!   the deviation [`Deviation::MmsErrorClassNotContext`].
 //! - The decoders do not decode the modifiers of a request, an alternate access, a variable
-//!   description, a scattered access, or the service-specific information of an error. They give
-//!   the octets of such a part, which must be a series of complete BER elements at each level.
+//!   description, a scattered access, the action result of an event, or the service-specific
+//!   information of an error. They give the octets of such a part, which must be a series of
+//!   complete BER elements at each level.
 //! - The nesting of types has no limit of its own, and [`Limits::max_ber_depth`] bounds it. With
 //!   the default limits, at most seven structures can be around a type that holds no other type.
 //! - The decoders do not judge the other values, for example the characters of a string, the time
@@ -164,7 +179,7 @@
 //! - [`Deviation::UnknownField`]: no source shows a peer that sends a field that the definition of
 //!   the sequence does not have.
 //! - [`Deviation::FieldOrder`]: no source shows a peer that sends the fields of a type, an error,
-//!   an initiate PDU, or a read in a different order.
+//!   an initiate PDU, or a service in a different order.
 //!
 //! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
@@ -172,6 +187,7 @@ pub mod data;
 pub mod error;
 pub mod initiate;
 pub mod name;
+pub mod object_services;
 pub mod read_write;
 pub mod service;
 #[cfg(test)]
@@ -572,11 +588,6 @@ fn decode_pdu<'a>(
     parent: &Reader<'a, '_>,
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<Pdu<'a>, DecodeError> {
-    let conclude = |pdu| {
-        decode_null(tlv.content)
-            .map(|()| pdu)
-            .map_err(|kind| mms_error(kind, tlv.offset))
-    };
     match tlv.tag {
         CONFIRMED_REQUEST => decode_confirmed_request(tlv, parent, ctx).map(Pdu::ConfirmedRequest),
         CONFIRMED_RESPONSE => {
@@ -591,8 +602,8 @@ fn decode_pdu<'a>(
         INITIATE_REQUEST => decode_initiate(tlv, parent, ctx).map(Pdu::InitiateRequest),
         INITIATE_RESPONSE => decode_initiate(tlv, parent, ctx).map(Pdu::InitiateResponse),
         INITIATE_ERROR => decode_service_error(tlv, parent, ctx).map(Pdu::InitiateError),
-        CONCLUDE_REQUEST => conclude(Pdu::ConcludeRequest),
-        CONCLUDE_RESPONSE => conclude(Pdu::ConcludeResponse),
+        CONCLUDE_REQUEST => null_field(tlv).map(|()| Pdu::ConcludeRequest),
+        CONCLUDE_RESPONSE => null_field(tlv).map(|()| Pdu::ConcludeResponse),
         CONCLUDE_ERROR => decode_service_error(tlv, parent, ctx).map(Pdu::ConcludeError),
         _ => Err(mms_error(DecodeErrorKind::UnknownPdu, tlv.offset)),
     }
@@ -738,20 +749,32 @@ fn integer_field(tlv: &Tlv<'_>) -> Result<i64, DecodeError> {
     decode_integer(tlv.content).map_err(|kind| mms_error(kind, tlv.offset))
 }
 
+/// Decodes a field with an integer that cannot be negative. The caller examines the tag.
+fn unsigned_field(tlv: &Tlv<'_>) -> Result<u64, DecodeError> {
+    decode_unsigned(tlv.content).map_err(|kind| mms_error(kind, tlv.offset))
+}
+
 /// Decodes a field with an unsigned integer that has at most 32 bits, for example an invoke ID. The
 /// caller examines the tag.
 fn u32_field(tlv: &Tlv<'_>) -> Result<u32, DecodeError> {
-    let invalid = mms_error(DecodeErrorKind::InvalidValue, tlv.offset);
-    let value = decode_unsigned(tlv.content).map_err(|_| invalid)?;
-    u32::try_from(value).map_err(|_| invalid)
+    u32::try_from(unsigned_field(tlv)?)
+        .map_err(|_| mms_error(DecodeErrorKind::InvalidValue, tlv.offset))
+}
+
+/// Decodes a field with a boolean. The caller examines the tag.
+fn bool_field(tlv: &Tlv<'_>) -> Result<bool, DecodeError> {
+    decode_bool(tlv.content).map_err(|kind| mms_error(kind, tlv.offset))
 }
 
 /// Decodes a field with a boolean, which is `false` if the field is absent. The caller examines the
 /// tag.
 fn flag_field(field: Option<Tlv<'_>>) -> Result<bool, DecodeError> {
-    field.map_or(Ok(false), |field| {
-        decode_bool(field.content).map_err(|kind| mms_error(kind, field.offset))
-    })
+    field.map_or(Ok(false), |field| bool_field(&field))
+}
+
+/// Decodes a field that has no content. The caller examines the tag.
+fn null_field(tlv: &Tlv<'_>) -> Result<(), DecodeError> {
+    decode_null(tlv.content).map_err(|kind| mms_error(kind, tlv.offset))
 }
 
 /// Decodes the content of a null element, which has no octet.
@@ -878,10 +901,11 @@ mod tests {
     use proptest::sample::select;
 
     use super::testutil::{
-        LIMITS, MODES, arb_access_request, arb_access_response, arb_error, arb_initiate, arb_part,
-        arb_reject, arb_report, arb_static, assert_all_or_none, assert_ber_limits, assert_both,
-        assert_decodes_again, assert_deviations, ber_error, check_modes, element, for_each_change,
-        run, tags_except, unknown_fields, written,
+        LIMITS, MODES, arb_access_request, arb_access_response, arb_error, arb_event, arb_initiate,
+        arb_object_request, arb_object_response, arb_part, arb_reject, arb_report, arb_static,
+        assert_all_or_none, assert_ber_limits, assert_decodes_again, assert_deviations,
+        assert_not_longer, ber_error, check_modes, element, for_each_change, run, strict,
+        tags_except, unknown_fields, written,
     };
     use super::*;
     use crate::ber::BitString;
@@ -889,24 +913,24 @@ mod tests {
 
     type Outcome<'a> = Result<Pdu<'a>, DecodeError>;
 
-    /// The element of the request Identify, `82 00`.
-    const IDENTIFY: RawElement<'static> = RawElement {
-        tag: Tag::context(2),
+    /// The element `83 00`. The codec does not decode the service rename, which has the number 3.
+    const RENAME: RawElement<'static> = RawElement {
+        tag: Tag::context(3),
         content: &[],
     };
 
-    /// The PDU `A0 05 02 01 07 82 00`.
+    /// The PDU `A0 05 02 01 07 83 00`.
     const REQUEST: ConfirmedRequest<'static> = ConfirmedRequest {
         invoke_id: 7,
         modifiers: None,
-        service: Request::Other(IDENTIFY),
+        service: Request::Other(RENAME),
         detail: None,
     };
 
-    /// The PDU `A1 05 02 01 07 82 00`.
+    /// The PDU `A1 05 02 01 07 83 00`.
     const RESPONSE: ConfirmedResponse<'static> = ConfirmedResponse {
         invoke_id: 7,
-        service: Response::Other(IDENTIFY),
+        service: Response::Other(RENAME),
         detail: None,
     };
 
@@ -922,13 +946,6 @@ mod tests {
         original_invoke_id: 7,
         error: ServiceError::new(10, 1),
     };
-
-    /// Decodes a PDU that has no deviation, or that gives the same error in both modes.
-    fn strict(input: &[u8]) -> Outcome<'_> {
-        let result = run(decode, Mode::Strict, &LIMITS, input).0;
-        assert_both(decode, input, &result);
-        result
-    }
 
     fn wrong(kind: DecodeErrorKind, offset: usize) -> Outcome<'static> {
         Err(mms_error(kind, offset))
@@ -948,7 +965,7 @@ mod tests {
         let bits = |unused_bits, bytes| BitString { unused_bits, bytes };
         let initiate = Initiate::new(5, 6, 1, bits(5, &[0x40]), bits(3, &[0x08]));
         let response = ConfirmedResponse {
-            service: Response::Other(raw(2, &hex!("800141"))),
+            service: Response::Other(raw(3, &hex!("800141"))),
             ..RESPONSE
         };
         let status = Unconfirmed {
@@ -961,12 +978,12 @@ mod tests {
         };
         [
             (
-                &hex!("a0050201078200"),
+                &hex!("a0050201078300"),
                 "confirmed-request",
                 Pdu::ConfirmedRequest(REQUEST),
             ),
             (
-                &hex!("a108020107a203800141"),
+                &hex!("a108020107a303800141"),
                 "confirmed-response",
                 Pdu::ConfirmedResponse(response),
             ),
@@ -1014,7 +1031,7 @@ mod tests {
     fn larger_pdus() -> [(&'static [u8], Pdu<'static>); 7] {
         [
             (
-                &hex!("a0120201073005a1038001058200bf4f03800109"),
+                &hex!("a0120201073005a1038001058300bf4f03800109"),
                 Pdu::ConfirmedRequest(ConfirmedRequest {
                     modifiers: Some(&hex!("a103800105")),
                     detail: Some(raw(79, &hex!("800109"))),
@@ -1022,7 +1039,7 @@ mod tests {
                 }),
             ),
             (
-                &hex!("a009020500ffffffff8200"),
+                &hex!("a009020500ffffffff8300"),
                 Pdu::ConfirmedRequest(ConfirmedRequest {
                     invoke_id: u32::MAX,
                     ..REQUEST
@@ -1036,7 +1053,7 @@ mod tests {
                 }),
             ),
             (
-                &hex!("a10d020500ffffffff82009f4f01ff"),
+                &hex!("a10d020500ffffffff83009f4f01ff"),
                 Pdu::ConfirmedResponse(ConfirmedResponse {
                     invoke_id: u32::MAX,
                     detail: Some(RawElement {
@@ -1080,6 +1097,7 @@ mod tests {
             (request.invoke_id, request.modifiers, request.detail),
             (4431, None, None)
         );
+        assert_eq!(request.service, Request::Identify);
         assert_eq!(request.service.number(), 2);
     }
 
@@ -1180,7 +1198,7 @@ mod tests {
             (&list, &[], with_modifiers),
             (&[], &field, with_detail),
         ] {
-            let content = [&hex!("020107")[..], list, &hex!("8200"), field].concat();
+            let content = [&hex!("020107")[..], list, &hex!("8300"), field].concat();
             let octets = element(0xA0, &content);
             let pdu = Pdu::ConfirmedRequest(request);
             assert_eq!(strict(&octets), Ok(pdu));
@@ -1193,7 +1211,7 @@ mod tests {
         // The content of the list of modifiers starts at the offset 7.
         let input = |part: &[u8]| {
             let list = element(0x30, part);
-            element(0xA0, &[&hex!("020107")[..], &list, &hex!("8200")].concat())
+            element(0xA0, &[&hex!("020107")[..], &list, &hex!("8300")].concat())
         };
         for part in [
             &[][..],
@@ -1240,8 +1258,8 @@ mod tests {
             (&hex!("a304a1028005"), 4),
             (&hex!("a306a104a1028005"), 6),
             // A detail, in each of the three PDUs.
-            (&hex!("a00a0201078200bf4f028005"), 10),
-            (&hex!("a10a0201078200bf4f028005"), 10),
+            (&hex!("a00a0201078300bf4f028005"), 10),
+            (&hex!("a10a0201078300bf4f028005"), 10),
             (&hex!("a307a100bf4f028005"), 7),
         ] {
             let expected = Err(ber_error(DecodeErrorKind::Truncated, offset));
@@ -1284,9 +1302,7 @@ mod tests {
 
     #[test]
     fn each_element_with_a_context_tag_can_be_a_service() {
-        // The number 11 with no content has the octets `8B 00`, which are a conclude request only
-        // at the top level.
-        for number in [0, 2, 11, 30, 31, 77, 78, 79, 80, 128, u32::MAX] {
+        for number in [0, 3, 10, 30, 31, 77, 78, 79, 80, 128, u32::MAX] {
             let primitive = Tag::context(number);
             for (tag, content) in [
                 (primitive, &[][..]),
@@ -1327,6 +1343,7 @@ mod tests {
                 assert_eq!(written(|w| Pdu::Unconfirmed(pdu).encode(w)), octets);
             }
         }
+        // The octets `8B 00` are a conclude request only at the top level.
         let Pdu::ConfirmedResponse(pdu) = strict(&hex!("a1050201078b00")).unwrap() else {
             panic!("not a response")
         };
@@ -1360,7 +1377,7 @@ mod tests {
             Ok(Pdu::CancelResponse(u32::MAX))
         );
         let (service, error, cancel) =
-            (hex!("8200"), hex!("a205a003870102"), hex!("a105a0038a0101"));
+            (hex!("8300"), hex!("a205a003870102"), hex!("a105a0038a0101"));
         // The tag of the PDU, the octets in front of the integer, its tag, and the octets after it.
         // The last row has the modifier position, which has the same range.
         let rows: [(u8, &[u8], u8, &[u8]); 5] = [
@@ -1428,7 +1445,7 @@ mod tests {
         // The first element is not an invoke ID.
         for first in tags_except(&[0x02]) {
             for pdu in [0xA0, 0xA1] {
-                let input = [pdu, 0x04, first, 0x00, 0x82, 0x00];
+                let input = [pdu, 0x04, first, 0x00, 0x83, 0x00];
                 assert_eq!(strict(&input), wrong(tag, 2), "{input:02X?}");
             }
         }
@@ -1474,23 +1491,23 @@ mod tests {
             ..REQUEST
         });
         for (input, deviations, expected) in [
-            (&hex!("a00702010782000500")[..], &[(5, 7)][..], request),
+            (&hex!("a00702010783000500")[..], &[(5, 7)][..], request),
             // A second service, and a list of modifiers.
-            (&hex!("a009020107820082003000"), &[(2, 7), (16, 9)], request),
+            (&hex!("a009020107830082003000"), &[(2, 7), (16, 9)], request),
             // A detail after an unknown field, and a second detail.
             (
-                &hex!("a00a02010782000500bf4f00"),
+                &hex!("a00a02010783000500bf4f00"),
                 &[(5, 7), (79, 9)],
                 request,
             ),
             (
-                &hex!("a00b0201078200bf4f009f4f00"),
+                &hex!("a00b0201078300bf4f009f4f00"),
                 &[(79, 10)],
                 with_detail,
             ),
-            (&hex!("a10702010782000500"), &[(5, 7)], response),
+            (&hex!("a10702010783000500"), &[(5, 7)], response),
             // The number 79 in the application class.
-            (&hex!("a10802010782005f4f00"), &[(79, 7)], response),
+            (&hex!("a10802010783005f4f00"), &[(79, 7)], response),
             (&hex!("a304a1000500"), &[(5, 4)], unconfirmed),
             (
                 &hex!("a20e0500800107a205a0038701028300"),
@@ -1593,8 +1610,8 @@ mod tests {
 
     #[test]
     fn a_new_pdu_has_no_optional_field() {
-        let element = RawElement::new(Tag::context(2), &[]);
-        assert_eq!(element, IDENTIFY);
+        let element = RawElement::new(Tag::context(3), &[]);
+        assert_eq!(element, RENAME);
         let request = ConfirmedRequest::new(7, Request::Other(element));
         assert_eq!(request, REQUEST);
         let response = ConfirmedResponse::new(7, Response::Other(element));
@@ -1651,7 +1668,7 @@ mod tests {
     fn check(input: &[u8]) {
         if let Some(pdu) = check_modes(decode, input) {
             let octets = written(|w| pdu.encode(w));
-            assert!(octets.len() <= input.len());
+            assert_not_longer(&pdu, &octets, input);
             let (result, deviations) = run(decode, Mode::Tolerant, &LIMITS, &octets);
             assert_eq!(result, Ok(pdu));
             // A name that is not standard and an unknown field in a list stay in the PDU.
@@ -1659,16 +1676,21 @@ mod tests {
         }
     }
 
-    /// Returns `true` if the PDU has a service with the names of variables.
+    /// Returns `true` if the PDU has a service with the names of objects.
     fn has_names(pdu: &Pdu<'_>) -> bool {
         match pdu {
             Pdu::ConfirmedRequest(pdu) => {
-                matches!(pdu.service, Request::Read(_) | Request::Write(_))
+                !matches!(pdu.service, Request::Identify | Request::Other(_))
             }
-            Pdu::ConfirmedResponse(pdu) => matches!(pdu.service, Response::Read(_)),
-            Pdu::Unconfirmed(pdu) => {
-                matches!(pdu.service, UnconfirmedService::InformationReport(_))
-            }
+            Pdu::ConfirmedResponse(pdu) => !matches!(
+                pdu.service,
+                Response::Identify(_)
+                    | Response::Write(_)
+                    | Response::DefineNamedVariableList
+                    | Response::DeleteNamedVariableList(_)
+                    | Response::Other(_)
+            ),
+            Pdu::Unconfirmed(pdu) => !matches!(pdu.service, UnconfirmedService::Other(_)),
             _ => false,
         }
     }
@@ -1681,7 +1703,7 @@ mod tests {
             INITIATE_REQUEST,
             INITIATE_RESPONSE,
             &hex!("a080020200073080a0000000a3808001050000bf4f8000000000"),
-            &hex!("a00b0201078200bf4f009f4f00"),
+            &hex!("a00b0201078300bf4f009f4f00"),
         ];
         let vectors = pdus.chain(larger_pdus().map(|(octets, _)| octets));
         for vector in vectors.chain(others) {
@@ -1735,19 +1757,22 @@ mod tests {
         )
     }
 
+    /// The numbers of the confirmed services that the codec decodes.
+    const DECODED: &[u32] = &[1, 2, 4, 5, 6, 11, 12, 13];
+
     fn arb_request() -> impl Strategy<Value = Request<'static>> {
-        let other = arb_other(&[4, 5]).prop_map(Request::Other);
-        prop_oneof![other, arb_access_request()]
+        let other = arb_other(DECODED).prop_map(Request::Other);
+        prop_oneof![1 => other, 1 => arb_access_request(), 2 => arb_object_request()]
     }
 
     fn arb_response() -> impl Strategy<Value = Response<'static>> {
-        let other = arb_other(&[4, 5]).prop_map(Response::Other);
-        prop_oneof![other, arb_access_response()]
+        let other = arb_other(DECODED).prop_map(Response::Other);
+        prop_oneof![1 => other, 1 => arb_access_response(), 2 => arb_object_response()]
     }
 
     fn arb_unconfirmed_service() -> impl Strategy<Value = UnconfirmedService<'static>> {
-        let other = arb_other(&[0]).prop_map(UnconfirmedService::Other);
-        prop_oneof![other, arb_report()]
+        let other = arb_other(&[0, 2]).prop_map(UnconfirmedService::Other);
+        prop_oneof![other, arb_report(), arb_event()]
     }
 
     /// A PDU of each type. The three functions above give the services.

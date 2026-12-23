@@ -225,7 +225,7 @@ impl<'a> Data<'a> {
             Self::OctetString(octets) => w.octets(OCTET_STRING, octets),
             Self::VisibleString(text) => w.octets(VISIBLE_STRING, text),
             Self::GeneralizedTime(text) => w.octets(GENERALIZED_TIME, text),
-            Self::BinaryTime(time) => time.encode(w),
+            Self::BinaryTime(time) => time.encode(BINARY_TIME, w),
             Self::Bcd(value) => w.integer(BCD, *value),
             Self::BooleanArray(bits) => w.bit_string(BOOLEAN_ARRAY, bits),
             Self::ObjectIdentifier(name) => w.octets(OBJECT_IDENTIFIER, name.as_bytes()),
@@ -296,7 +296,7 @@ impl BinaryTime {
         Self { milliseconds, days }
     }
 
-    fn from_content(content: &[u8]) -> Result<Self, DecodeErrorKind> {
+    pub(super) fn from_content(content: &[u8]) -> Result<Self, DecodeErrorKind> {
         let (milliseconds, days) = content
             .split_first_chunk()
             .ok_or(DecodeErrorKind::InvalidLength)?;
@@ -311,11 +311,11 @@ impl BinaryTime {
         })
     }
 
-    fn encode(self, w: &mut Writer<'_>) -> Result<(), EncodeError> {
+    pub(super) fn encode(self, tag: Tag, w: &mut Writer<'_>) -> Result<(), EncodeError> {
         let milliseconds = self.milliseconds.to_be_bytes();
         match self.days {
-            None => w.octets(BINARY_TIME, &milliseconds),
-            Some(days) => encode_parts(w, BINARY_TIME, &[&milliseconds, &days.to_be_bytes()]),
+            None => w.octets(tag, &milliseconds),
+            Some(days) => encode_parts(w, tag, &[&milliseconds, &days.to_be_bytes()]),
         }
     }
 }

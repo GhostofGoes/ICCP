@@ -28,7 +28,7 @@ use crate::dialect::{DecodeCtx, Deviation};
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
 
 /// The tag of an identifier with no context tag, a `VisibleString`.
-const IDENTIFIER: Tag = Tag::universal(26);
+pub(super) const IDENTIFIER: Tag = Tag::universal(26);
 
 // The three forms of an object name.
 const VMD_SPECIFIC: Tag = Tag::context(0);

@@ -462,7 +462,6 @@ mod tests {
     use std::iter;
 
     use proptest::collection::vec;
-    use proptest::option;
     use proptest::prelude::*;
     use proptest::sample::select;
 
@@ -471,9 +470,9 @@ mod tests {
     use crate::dialect::{Deviation, Mode};
     use crate::error::Layer;
     use crate::mms::testutil::{
-        LIMITS, MODES, arb_identifier, arb_name, assert_all_or_none, assert_ber_limits,
-        assert_both, assert_deviations, ber_error, check_modes, decode_first, domain_specific,
-        element, for_each_change, id, run, tags_except, unknown_field, written,
+        LIMITS, MODES, arb_type, assert_all_or_none, assert_ber_limits, assert_both,
+        assert_deviations, ber_error, check_modes, decode_first, domain_specific, element,
+        for_each_change, id, run, tags_except, unknown_field, written,
     };
     use crate::testdata::hex;
 
@@ -1033,68 +1032,6 @@ mod tests {
         }
         for_each_change(&nested_definite(3), check);
         for_each_change(&nested_indefinite(3), check);
-    }
-
-    /// A type that holds no other type.
-    fn arb_flat() -> impl Strategy<Value = Type<'static>> {
-        let size = || (any::<i64>(), 0..64_u32).prop_map(|(value, shift)| value >> shift);
-        let unsigned = || (any::<u64>(), 0..64_u32).prop_map(|(value, shift)| value >> shift);
-        prop_oneof![
-            arb_name().prop_map(Type::TypeName),
-            Just(Type::Boolean),
-            size().prop_map(Type::BitString),
-            unsigned().prop_map(Type::Integer),
-            unsigned().prop_map(Type::Unsigned),
-            (size(), size()).prop_map(|(format_width, exponent_width)| Type::FloatingPoint {
-                format_width,
-                exponent_width,
-            }),
-            size().prop_map(Type::OctetString),
-            size().prop_map(Type::VisibleString),
-            Just(Type::GeneralizedTime),
-            any::<bool>().prop_map(Type::BinaryTime),
-            unsigned().prop_map(Type::Bcd),
-            Just(Type::ObjectIdentifier),
-            size().prop_map(Type::MmsString),
-            Just(Type::UtcTime),
-        ]
-    }
-
-    /// Returns a nested type with the octets of this type. The test does not free them.
-    fn nested_of(ty: &Type<'_>) -> TypeRef<'static> {
-        let octets = written(|w| ty.encode(w)).leak();
-        let nested = run(TypeRef::from_encoded, Mode::Tolerant, &LIMITS, octets).0;
-        let nested = nested.unwrap();
-        assert_eq!(nested.get(), *ty);
-        nested
-    }
-
-    /// A type with at most `depth` arrays and structures around another type.
-    fn arb_type(depth: u32) -> impl Strategy<Value = Type<'static>> {
-        arb_flat().prop_recursive(depth, 16, 3, |ty| {
-            let array = (any::<bool>(), any::<u64>(), ty.clone());
-            let component = (option::of(arb_identifier()), ty);
-            let structure = (any::<bool>(), vec(component, 0..=3));
-            prop_oneof![
-                array.prop_map(|(packed, elements, ty)| Type::Array {
-                    packed,
-                    elements,
-                    element: nested_of(&ty),
-                }),
-                structure.prop_map(|(packed, components)| {
-                    let items = components.iter();
-                    let items = items.map(|(name, ty)| Component::new(*name, nested_of(ty)));
-                    let items: Vec<_> = items.collect();
-                    let content =
-                        written(|w| items.iter().rev().try_for_each(|item| item.encode(w)));
-                    let content = content.leak();
-                    let view = run(Components::from_encoded, Mode::Tolerant, &LIMITS, content).0;
-                    let components = view.unwrap();
-                    assert!(components.iter().eq(items));
-                    Type::Structure { packed, components }
-                }),
-            ]
-        })
     }
 
     /// Octets that look like a type.

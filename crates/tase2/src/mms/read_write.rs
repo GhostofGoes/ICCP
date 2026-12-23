@@ -481,11 +481,11 @@ mod tests {
     use crate::mms::testutil::{
         LIMITS, MODES, arb_access_request, arb_access_response, arb_report, assert_all_or_none,
         assert_ber_limits, assert_both, assert_decodes_again, assert_deviations, ber_error,
-        check_modes, domain_specific, element, for_each_change, id, run, tags_except,
-        unknown_fields, view, written,
+        check_modes, confirmed, domain_specific, element, for_each_change, id, request_pdu,
+        response_pdu, run, strict, tags_except, unknown_fields, view, written,
     };
     use crate::mms::variable::{AccessResult, VariableEntry, VariableList, VariableSpecification};
-    use crate::mms::{ConfirmedRequest, ConfirmedResponse, Pdu, Unconfirmed, decode};
+    use crate::mms::{ConfirmedResponse, Pdu, Unconfirmed, decode};
     use crate::testdata::hex;
 
     type Outcome<'a> = Result<Pdu<'a>, DecodeError>;
@@ -493,13 +493,6 @@ mod tests {
     /// The name `A` of a list of variables.
     const LIST_NAME: VariableAccess<'static> =
         VariableAccess::ListName(ObjectName::VmdSpecific(id(b"A")));
-
-    /// Decodes a PDU that has no deviation, or that gives the same error in both modes.
-    fn strict(input: &[u8]) -> Outcome<'_> {
-        let result = run(decode, Mode::Strict, &LIMITS, input).0;
-        assert_both(decode, input, &result);
-        result
-    }
 
     fn wrong(kind: DecodeErrorKind, offset: usize) -> Outcome<'static> {
         Err(mms_error(kind, offset))
@@ -527,20 +520,6 @@ mod tests {
             panic!("not a report: {input:02X?}")
         };
         report
-    }
-
-    /// Returns the octets of a confirmed request (`A0`) or response (`A1`) with the invoke ID 7.
-    /// The service starts at the offset 5.
-    fn confirmed(tag: u8, service: &[u8]) -> Vec<u8> {
-        element(tag, &[&hex!("020107")[..], service].concat())
-    }
-
-    fn request_pdu(service: Request<'_>) -> Pdu<'_> {
-        Pdu::ConfirmedRequest(ConfirmedRequest::new(7, service))
-    }
-
-    fn response_pdu(service: Response<'_>) -> Pdu<'_> {
-        Pdu::ConfirmedResponse(ConfirmedResponse::new(7, service))
     }
 
     fn report_pdu<'a>(access: VariableAccess<'a>, results: AccessResults<'a>) -> Pdu<'a> {
@@ -645,20 +624,6 @@ mod tests {
         for (octets, pdu) in pdus() {
             assert_eq!(strict(octets), Ok(pdu));
             assert_eq!(written(|w| pdu.encode(w)), octets);
-        }
-    }
-
-    #[test]
-    fn each_service_has_the_number_of_its_tag() {
-        for (octets, pdu) in pdus() {
-            // The tag of the service comes after the invoke ID, if the PDU has one.
-            let (number, tag) = match pdu {
-                Pdu::ConfirmedRequest(pdu) => (pdu.service.number(), octets[5]),
-                Pdu::ConfirmedResponse(pdu) => (pdu.service.number(), octets[5]),
-                Pdu::Unconfirmed(pdu) => (pdu.service.number(), octets[2]),
-                _ => panic!("no service: {octets:02X?}"),
-            };
-            assert_eq!(number, u32::from(tag & 0x1F), "{octets:02X?}");
         }
     }
 

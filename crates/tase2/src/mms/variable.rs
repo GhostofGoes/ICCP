@@ -35,10 +35,10 @@
 use super::data::{Data, decode_data};
 use super::name::{ObjectName, decode_explicit_name};
 use super::{
-    SEQUENCE, count_items, decode_null, decoded_items, mms_error, only_element, read_next,
-    skip_unknown_fields, undecoded,
+    SEQUENCE, count_items, decoded_items, mms_error, null_field, only_element, read_next,
+    skip_unknown_fields, undecoded, unsigned_field,
 };
-use crate::ber::{Budget, Reader, Tag, Tlv, Writer, decode_integer, decode_unsigned};
+use crate::ber::{Budget, Reader, Tag, Tlv, Writer, decode_integer};
 use crate::dialect::DecodeCtx;
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError};
 
@@ -151,6 +151,15 @@ impl Address<'_> {
             Self::Unconstrained(octets) => w.octets(UNCONSTRAINED, octets),
         }
     }
+
+    /// Writes the address inside an element with this explicit tag.
+    pub(super) fn encode_explicit(&self, tag: Tag, w: &mut Writer<'_>) -> Result<(), EncodeError> {
+        w.all_or_none(|w| {
+            let start = w.mark();
+            self.encode(w)?;
+            w.wrap(tag, start)
+        })
+    }
 }
 
 /// A variable, by its name or in a different way.
@@ -180,11 +189,7 @@ impl VariableSpecification<'_> {
     fn encode(&self, w: &mut Writer<'_>) -> Result<(), EncodeError> {
         match self {
             Self::Name(name) => name.encode_explicit(NAME, w),
-            Self::Address(address) => {
-                let start = w.mark();
-                address.encode(w)?;
-                w.wrap(ADDRESS, start)
-            }
+            Self::Address(address) => address.encode_explicit(ADDRESS, w),
             Self::Description(content) => w.octets(DESCRIPTION, content),
             Self::ScatteredAccess(content) => w.octets(SCATTERED_ACCESS, content),
             Self::Invalidated => w.null(INVALIDATED),
@@ -488,24 +493,27 @@ fn decode_variable<'a>(
 ) -> Result<VariableSpecification<'a>, DecodeError> {
     match tlv.tag {
         NAME => decode_explicit_name(tlv, parent, ctx).map(VariableSpecification::Name),
-        ADDRESS => {
-            let (address, _) = only_element(tlv, parent)?;
-            decode_address(&address).map(VariableSpecification::Address)
-        }
+        ADDRESS => decode_explicit_address(tlv, parent).map(VariableSpecification::Address),
         DESCRIPTION => undecoded(tlv, parent).map(VariableSpecification::Description),
         SCATTERED_ACCESS => undecoded(tlv, parent).map(VariableSpecification::ScatteredAccess),
-        INVALIDATED => decode_null(tlv.content)
-            .map(|()| VariableSpecification::Invalidated)
-            .map_err(|kind| mms_error(kind, tlv.offset)),
+        INVALIDATED => null_field(tlv).map(|()| VariableSpecification::Invalidated),
         _ => Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset)),
     }
 }
 
+/// Decodes the address inside `tlv`, which has an explicit tag. `parent` is the reader that
+/// returned `tlv`.
+pub(super) fn decode_explicit_address<'a>(
+    tlv: &Tlv<'a>,
+    parent: &Reader<'a, '_>,
+) -> Result<Address<'a>, DecodeError> {
+    let (address, _) = only_element(tlv, parent)?;
+    decode_address(&address)
+}
+
 fn decode_address<'a>(tlv: &Tlv<'a>) -> Result<Address<'a>, DecodeError> {
     match tlv.tag {
-        NUMERIC => decode_unsigned(tlv.content)
-            .map(Address::Numeric)
-            .map_err(|kind| mms_error(kind, tlv.offset)),
+        NUMERIC => unsigned_field(tlv).map(Address::Numeric),
         SYMBOLIC => Ok(Address::Symbolic(tlv.content)),
         UNCONSTRAINED => Ok(Address::Unconstrained(tlv.content)),
         _ => Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset)),
@@ -533,10 +541,13 @@ mod tests {
 
     use super::*;
     use crate::dialect::{Deviation, Mode};
+    use crate::mms::read_write::ReadRequest;
+    use crate::mms::service::Request;
     use crate::mms::testutil::{
         LIMITS, MODES, arb_entry, arb_name, arb_result, assert_all_or_none, assert_ber_limits,
-        assert_both, assert_deviations, ber_error, check_modes, decode_first, domain_specific,
-        element, for_each_change, id, run, tags_except, unknown_fields, written,
+        assert_both, assert_decodes_again, assert_deviations, ber_error, check_modes, decode_first,
+        domain_specific, element, for_each_change, id, request_pdu, run, tags_except,
+        unknown_fields, written,
     };
     use crate::testdata::hex;
 
@@ -1152,12 +1163,7 @@ mod tests {
             let list = list.unwrap();
             prop_assert!(list.iter().eq(entries));
             for access in [VariableAccess::Variables(list), VariableAccess::ListName(name)] {
-                let octets = written(|w| access.encode(w));
-                let (result, deviations) = run(decode, Mode::Tolerant, &LIMITS, &octets);
-                prop_assert_eq!(result, Ok(access));
-                // Only the names can have a deviation.
-                let result = run(decode, Mode::Strict, &LIMITS, &octets).0;
-                prop_assert_eq!(result.is_ok(), deviations.is_empty());
+                assert_decodes_again(&request_pdu(Request::Read(ReadRequest::new(access))));
             }
         }
 
