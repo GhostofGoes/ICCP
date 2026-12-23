@@ -9,9 +9,14 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+#[cfg(feature = "cli")]
+extern crate std;
 
 pub mod acse;
 pub mod ber;
+#[cfg(feature = "cli")]
+#[doc(hidden)]
+pub mod cli;
 pub mod cotp;
 pub mod dialect;
 pub mod dissect;
