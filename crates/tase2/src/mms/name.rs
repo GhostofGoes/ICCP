@@ -22,7 +22,7 @@
 //!
 //! The [module documentation of `mms`](super) has the rules of the decoder and the evidence.
 
-use super::{error, only_element, read_required, skip_unknown_fields};
+use super::{mms_error, only_element, read_required, skip_unknown_fields};
 use crate::ber::{Reader, Tag, Tlv, Writer};
 use crate::dialect::{DecodeCtx, Deviation};
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
@@ -179,7 +179,7 @@ pub(crate) fn decode_object_name<'a>(
             Ok(ObjectName::DomainSpecific { domain, item })
         }
         AA_SPECIFIC => decode_identifier(tlv, ctx).map(ObjectName::AaSpecific),
-        _ => Err(error(DecodeErrorKind::InvalidTag, tlv.offset)),
+        _ => Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset)),
     }
 }
 
@@ -190,7 +190,7 @@ pub(super) fn decode_identifier<'a>(
 ) -> Result<Identifier<'a>, DecodeError> {
     let bytes = tlv.content;
     if bytes.is_empty() {
-        return Err(error(DecodeErrorKind::InvalidValue, tlv.offset));
+        return Err(mms_error(DecodeErrorKind::InvalidValue, tlv.offset));
     }
     if bytes.len() > MAX_IDENTIFIER_LEN {
         let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
@@ -225,7 +225,7 @@ mod tests {
     }
 
     fn wrong(kind: DecodeErrorKind, offset: usize) -> Outcome<'static> {
-        Err(error(kind, offset))
+        Err(mms_error(kind, offset))
     }
 
     /// One name of each form, with its encoding.

@@ -26,13 +26,13 @@
 
 use super::name::{Identifier, ObjectName, decode_explicit_name, decode_identifier};
 use super::{
-    SEQUENCE, count_items, decode_null, decoded_items, error, only_element, read_required,
-    skip_unknown_fields,
+    SEQUENCE, count_items, decode_null, decoded_items, layout, mms_error, only_element,
+    read_required, skip_unknown_fields,
 };
-use crate::ber::fields::{Layout, Unknown, read_fields};
+use crate::ber::fields::{Layout, read_fields};
 use crate::ber::{Budget, Reader, Tag, Tlv, Writer, decode_bool, decode_integer, decode_unsigned};
 use crate::dialect::DecodeCtx;
-use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
+use crate::error::{DecodeError, DecodeErrorKind, EncodeError};
 
 const TYPE_NAME: Tag = Tag::context(0).constructed();
 const ARRAY: Tag = Tag::context(1).constructed();
@@ -71,16 +71,6 @@ const COMPONENT_TYPE: Tag = Tag::context(1).constructed();
 const ARRAY_FIELDS: Layout<3> = layout([PACKED, ELEMENTS, ELEMENT_TYPE]);
 const STRUCTURE_FIELDS: Layout<2> = layout([PACKED, COMPONENTS]);
 const COMPONENT_FIELDS: Layout<2> = layout([COMPONENT_NAME, COMPONENT_TYPE]);
-
-const fn layout<const N: usize>(read: [Tag; N]) -> Layout<N> {
-    Layout {
-        layer: Layer::Mms,
-        read,
-        skip: &[],
-        ordered: true,
-        unknown: Unknown::Tolerate,
-    }
-}
 
 /// The type of a variable, or the name of a type.
 ///
@@ -184,7 +174,7 @@ impl<'a> TypeRef<'a> {
         let tlv = reader.read()?;
         decode_type(&tlv, &reader, ctx)?;
         if !reader.is_empty() {
-            return Err(error(DecodeErrorKind::InvalidLength, reader.offset()));
+            return Err(mms_error(DecodeErrorKind::InvalidLength, reader.offset()));
         }
         Ok(Self { element })
     }
@@ -389,7 +379,7 @@ pub(crate) fn decode_type<'a>(
         UTC_TIME => decode_null(content).map(|()| TypeSpecification::UtcTime),
         _ => Err(DecodeErrorKind::InvalidTag),
     };
-    ty.map_err(|kind| error(kind, tlv.offset))
+    ty.map_err(|kind| mms_error(kind, tlv.offset))
 }
 
 fn decode_array<'a>(
@@ -397,13 +387,14 @@ fn decode_array<'a>(
     parent: &Reader<'a, '_>,
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<TypeSpecification<'a>, DecodeError> {
-    let missing = error(DecodeErrorKind::InvalidValue, tlv.offset);
+    let missing = mms_error(DecodeErrorKind::InvalidValue, tlv.offset);
     let mut fields = parent.enter(tlv)?;
     let [packed, elements, element] = read_fields(&mut fields, &ARRAY_FIELDS, ctx)?;
     let (elements, element) = elements.zip(element).ok_or(missing)?;
     Ok(TypeSpecification::Array {
         packed: decode_packed(packed)?,
-        elements: decode_unsigned(elements.content).map_err(|kind| error(kind, elements.offset))?,
+        elements: decode_unsigned(elements.content)
+            .map_err(|kind| mms_error(kind, elements.offset))?,
         element: decode_nested(&element, &fields, ctx)?,
     })
 }
@@ -413,7 +404,7 @@ fn decode_structure<'a>(
     parent: &Reader<'a, '_>,
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<TypeSpecification<'a>, DecodeError> {
-    let missing = error(DecodeErrorKind::InvalidValue, tlv.offset);
+    let missing = mms_error(DecodeErrorKind::InvalidValue, tlv.offset);
     let mut fields = parent.enter(tlv)?;
     let [packed, components] = read_fields(&mut fields, &STRUCTURE_FIELDS, ctx)?;
     let components = components.ok_or(missing)?;
@@ -429,9 +420,9 @@ fn decode_component<'a>(
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<Component<'a>, DecodeError> {
     if tlv.tag != SEQUENCE {
-        return Err(error(DecodeErrorKind::InvalidTag, tlv.offset));
+        return Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset));
     }
-    let missing = error(DecodeErrorKind::InvalidValue, tlv.offset);
+    let missing = mms_error(DecodeErrorKind::InvalidValue, tlv.offset);
     let mut fields = parent.enter(tlv)?;
     let [name, ty] = read_fields(&mut fields, &COMPONENT_FIELDS, ctx)?;
     let ty = ty.ok_or(missing)?;
@@ -449,7 +440,7 @@ fn decode_floating_point<'a>(
     let mut fields = parent.enter(tlv)?;
     let mut width = || {
         let width = read_required(&mut fields, tlv, WIDTH)?;
-        decode_integer(width.content).map_err(|kind| error(kind, width.offset))
+        decode_integer(width.content).map_err(|kind| mms_error(kind, width.offset))
     };
     let (format_width, exponent_width) = (width()?, width()?);
     skip_unknown_fields(&mut fields, ctx)?;
@@ -462,7 +453,7 @@ fn decode_floating_point<'a>(
 /// Decodes the field `packed`, whose default value is `false`.
 fn decode_packed(field: Option<Tlv<'_>>) -> Result<bool, DecodeError> {
     field.map_or(Ok(false), |field| {
-        decode_bool(field.content).map_err(|kind| error(kind, field.offset))
+        decode_bool(field.content).map_err(|kind| mms_error(kind, field.offset))
     })
 }
 
@@ -491,6 +482,7 @@ mod tests {
     use super::TypeSpecification as Type;
     use super::*;
     use crate::dialect::{Deviation, Mode};
+    use crate::error::Layer;
     use crate::mms::testutil::{
         LIMITS, MODES, arb_identifier, arb_name, assert_all_or_none, assert_ber_limits,
         assert_both, assert_deviations, ber_error, check_modes, decode_first, domain_specific,
@@ -512,7 +504,7 @@ mod tests {
     }
 
     fn wrong(kind: DecodeErrorKind, offset: usize) -> Outcome<'static> {
-        Err(error(kind, offset))
+        Err(mms_error(kind, offset))
     }
 
     const fn array(packed: bool, elements: u64, element: &[u8]) -> Type<'_> {
@@ -935,11 +927,11 @@ mod tests {
             }
             for rest in [&[0x83, 0x00][..], &[0x00], &[0xFF]] {
                 let input = [octets, rest].concat();
-                let expected = Err(error(DecodeErrorKind::InvalidLength, octets.len()));
+                let expected = Err(mms_error(DecodeErrorKind::InvalidLength, octets.len()));
                 assert_both(TypeRef::from_encoded, &input, &expected);
             }
         }
-        let expected = Err(error(DecodeErrorKind::InvalidTag, 7));
+        let expected = Err(mms_error(DecodeErrorKind::InvalidTag, 7));
         assert_both(
             TypeRef::from_encoded,
             &hex!("a107810101a2028800"),
@@ -993,7 +985,7 @@ mod tests {
         // An item that ends too early, and an item that is not a component.
         let truncated = Err(ber_error(DecodeErrorKind::Truncated, 9));
         assert_both(Components::from_encoded, &content[..15], &truncated);
-        let invalid = Err(error(DecodeErrorKind::InvalidTag, 9));
+        let invalid = Err(mms_error(DecodeErrorKind::InvalidTag, 9));
         let input = [&content[..9], &[0x83, 0x00]].concat();
         assert_both(Components::from_encoded, &input, &invalid);
     }

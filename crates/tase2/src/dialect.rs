@@ -99,6 +99,9 @@ pub enum Deviation {
         /// The first octet that is not permitted at its position.
         octet: u8,
     },
+    /// The class of an MMS service error has a universal tag. In the definition, it has a context
+    /// tag.
+    MmsErrorClassNotContext,
 }
 
 impl fmt::Display for Deviation {
@@ -170,6 +173,9 @@ impl fmt::Display for Deviation {
                     f,
                     "octet {octet:#04X} is not permitted at its position in an MMS identifier"
                 )
+            }
+            Self::MmsErrorClassNotContext => {
+                f.write_str("class of the MMS service error has a universal tag")
             }
         }
     }
@@ -361,6 +367,10 @@ mod tests {
             (
                 Deviation::MmsIdentifierCharacter { octet: 0x2E },
                 "octet 0x2E is not permitted at its position in an MMS identifier",
+            ),
+            (
+                Deviation::MmsErrorClassNotContext,
+                "class of the MMS service error has a universal tag",
             ),
         ];
         for (deviation, text) in cases {

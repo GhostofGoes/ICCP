@@ -5,7 +5,7 @@
 //! The [module documentation of `mms`](super) has an example, the rules of the decoder, and the
 //! evidence.
 
-use super::{decoded_items, error};
+use super::{decoded_items, mms_error};
 use crate::ber::{
     BitString, Budget, Mark, Oid, Reader, Tag, Tlv, Writer, decode_bool, decode_integer,
     decode_unsigned,
@@ -199,7 +199,7 @@ impl<'a> Data<'a> {
         let tlv = reader.read()?;
         let value = decode_data(&tlv, &reader, ctx)?;
         if !reader.is_empty() {
-            return Err(error(DecodeErrorKind::InvalidLength, reader.offset()));
+            return Err(mms_error(DecodeErrorKind::InvalidLength, reader.offset()));
         }
         Ok(value)
     }
@@ -410,7 +410,7 @@ fn decode_nested<'a>(
 ) -> Result<Data<'a>, DecodeError> {
     let depth_left = depth_left
         .checked_sub(1)
-        .ok_or(error(DecodeErrorKind::DepthExceeded, tlv.offset))?;
+        .ok_or(mms_error(DecodeErrorKind::DepthExceeded, tlv.offset))?;
     let mut list = || DataList::examine(tlv.content, parent.enter(tlv)?, ctx, depth_left);
     let decode: fn(&'a [u8]) -> Result<Data<'a>, DecodeErrorKind> = match tlv.tag {
         ARRAY => return list().map(Data::Array),
@@ -430,13 +430,13 @@ fn decode_nested<'a>(
         OBJECT_IDENTIFIER => |content| Oid::from_content(content).map(Data::ObjectIdentifier),
         MMS_STRING => |content| Ok(Data::MmsString(content)),
         UTC_TIME => |content| UtcTime::from_content(content).map(Data::UtcTime),
-        _ => return Err(error(DecodeErrorKind::InvalidTag, tlv.offset)),
+        _ => return Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset)),
     };
     let max_len = usize::try_from(ctx.limits.max_mms_value_len).unwrap_or(usize::MAX);
     if tlv.content.len() > max_len {
-        return Err(error(DecodeErrorKind::SizeLimit, tlv.offset));
+        return Err(mms_error(DecodeErrorKind::SizeLimit, tlv.offset));
     }
-    decode(tlv.content).map_err(|kind| error(kind, tlv.offset))
+    decode(tlv.content).map_err(|kind| mms_error(kind, tlv.offset))
 }
 
 #[cfg(test)]
@@ -454,8 +454,8 @@ mod tests {
     use crate::error::Layer;
     use crate::limits::Limits;
     use crate::mms::testutil::{
-        arb_static, assert_all_or_none, assert_ber_limits, ber_error, element, for_each_change,
-        tags_except, written,
+        arb_bits, arb_integer, arb_static, assert_all_or_none, assert_ber_limits, ber_error,
+        element, for_each_change, tags_except, written,
     };
     use crate::testdata::hex;
 
@@ -644,12 +644,12 @@ mod tests {
     fn a_tag_that_is_not_a_kind_of_data_is_an_error() {
         let kinds = kinds().map(|(octets, _)| octets[0]);
         for tag in tags_except(&kinds) {
-            let invalid = |offset| Err(error(DecodeErrorKind::InvalidTag, offset));
+            let invalid = |offset| Err(mms_error(DecodeErrorKind::InvalidTag, offset));
             assert_both(&[tag, 0x00], &invalid(0));
             assert_both(&[0xA2, 0x05, 0x83, 0x01, 0xFF, tag, 0x00], &invalid(5));
         }
         // The number 128 in the context class.
-        let expected = Err(error(DecodeErrorKind::InvalidTag, 0));
+        let expected = Err(mms_error(DecodeErrorKind::InvalidTag, 0));
         assert_both(&[0x9F, 0x81, 0x00, 0x00], &expected);
         // The tag comes before the size limit.
         let limits = LIMITS.with_max_mms_value_len(1);
@@ -709,10 +709,10 @@ mod tests {
             (&hex!("8200"), tag),
         ];
         for (input, kind) in cases {
-            assert_both(input, &Err(error(kind, 0)));
+            assert_both(input, &Err(mms_error(kind, 0)));
             // The same value as the second member of an array has its own offset.
             let nested = element(0xA1, &[&[0x8A, 0x00], input].concat());
-            assert_both(&nested, &Err(error(kind, 4)));
+            assert_both(&nested, &Err(mms_error(kind, 4)));
         }
         // The reader finds these errors.
         for (input, kind, offset) in [
@@ -730,7 +730,7 @@ mod tests {
     fn octets_after_the_value_are_an_error() {
         for (octets, _) in kinds() {
             for rest in [&[0x8A, 0x00][..], &[0x00], &[0xFF]] {
-                let expected = Err(error(DecodeErrorKind::InvalidLength, octets.len()));
+                let expected = Err(mms_error(DecodeErrorKind::InvalidLength, octets.len()));
                 assert_both(&[octets, rest].concat(), &expected);
             }
         }
@@ -741,7 +741,7 @@ mod tests {
         let limits = LIMITS.with_max_mms_value_len(8);
         for mode in [Mode::Strict, Mode::Tolerant] {
             let over = element(0x89, &[0xAA; 9]);
-            let expected = |offset| Err(error(DecodeErrorKind::SizeLimit, offset));
+            let expected = |offset| Err(mms_error(DecodeErrorKind::SizeLimit, offset));
             assert_eq!(decode_with(mode, &limits, &over), expected(0));
             let nested = element(0xA2, &over);
             assert_eq!(decode_with(mode, &limits, &nested), expected(2));
@@ -759,7 +759,7 @@ mod tests {
         for (octets, value) in kinds() {
             let is_list = matches!(value, Data::Array(_) | Data::Structure(_));
             if !is_list && octets.len() > 2 {
-                let expected = Err(error(DecodeErrorKind::SizeLimit, 0));
+                let expected = Err(mms_error(DecodeErrorKind::SizeLimit, 0));
                 assert_eq!(decode_with(Mode::Strict, &limits, octets), expected);
             }
         }
@@ -804,7 +804,7 @@ mod tests {
                     let value = decode_with(mode, &limits, &input).unwrap();
                     assert_eq!(levels_of(value), levels);
                     // The headers of these levels have two octets each.
-                    let expected = Err(error(DecodeErrorKind::DepthExceeded, 2 * levels));
+                    let expected = Err(mms_error(DecodeErrorKind::DepthExceeded, 2 * levels));
                     assert_eq!(decode_with(mode, &limits, &nested(levels + 1)), expected);
                 }
                 let input = nested(255);
@@ -823,7 +823,7 @@ mod tests {
     fn a_value_that_is_not_a_list_also_has_a_depth() {
         let limits = LIMITS.with_max_mms_data_depth(1);
         let run = |input| decode_with(Mode::Strict, &limits, input);
-        let too_deep = |offset| Err(error(DecodeErrorKind::DepthExceeded, offset));
+        let too_deep = |offset| Err(mms_error(DecodeErrorKind::DepthExceeded, offset));
         assert_eq!(run(&hex!("830100")), Ok(Data::Boolean(false)));
         assert_eq!(run(&hex!("a203830100")), too_deep(2));
         // The members are side by side, so they have the same depth.
@@ -864,13 +864,13 @@ mod tests {
         // An item that ends too early, and an item that is not valid.
         let truncated = ber_error(DecodeErrorKind::Truncated, 2);
         assert_eq!(list_from(&hex!("8a008a0241")), Err(truncated));
-        let invalid = error(DecodeErrorKind::InvalidLength, 2);
+        let invalid = mms_error(DecodeErrorKind::InvalidLength, 2);
         assert_eq!(list_from(&hex!("8a008c0100")), Err(invalid));
 
         // The items have the depth 1.
         let limits = LIMITS.with_max_mms_data_depth(1);
         assert!(list_with(&limits, &hex!("830100830100")).is_ok());
-        let too_deep = error(DecodeErrorKind::DepthExceeded, 5);
+        let too_deep = mms_error(DecodeErrorKind::DepthExceeded, 5);
         let result = list_with(&limits, &hex!("830100a103830100"));
         assert_eq!(result, Err(too_deep));
     }
@@ -1017,13 +1017,6 @@ mod tests {
         }
     }
 
-    fn arb_bits() -> impl Strategy<Value = BitString<'static>> {
-        (0..8_u8, arb_static(0..=3)).prop_map(|(unused_bits, bytes)| BitString {
-            unused_bits: if bytes.is_empty() { 0 } else { unused_bits },
-            bytes,
-        })
-    }
-
     fn arb_oid() -> impl Strategy<Value = Oid<'static>> {
         arb_static(0..=8).prop_filter_map("the octets are not an object identifier", |octets| {
             Oid::from_content(octets).ok()
@@ -1032,14 +1025,13 @@ mod tests {
 
     /// A value that is not a list.
     fn arb_primitive() -> impl Strategy<Value = Data<'static>> {
-        let integer = || (any::<i64>(), 0..64_u32).prop_map(|(value, shift)| value >> shift);
         let unsigned = (any::<u64>(), 0..64_u32).prop_map(|(value, shift)| value >> shift);
         let binary_time = (any::<u32>(), option::of(any::<u16>()));
         let utc_time = (any::<u32>(), 0..1_u32 << 24, any::<u8>());
         prop_oneof![
             any::<bool>().prop_map(Data::Boolean),
             arb_bits().prop_map(Data::BitString),
-            integer().prop_map(Data::Integer),
+            arb_integer().prop_map(Data::Integer),
             unsigned.prop_map(Data::Unsigned),
             any::<u32>().prop_map(|bits| Data::FloatingPoint(FloatingPoint::Single(bits))),
             any::<u64>().prop_map(|bits| Data::FloatingPoint(FloatingPoint::Double(bits))),
@@ -1048,7 +1040,7 @@ mod tests {
             arb_static(0..=40).prop_map(Data::VisibleString),
             arb_static(0..=20).prop_map(Data::GeneralizedTime),
             binary_time.prop_map(|(ms, days)| Data::BinaryTime(BinaryTime::new(ms, days))),
-            integer().prop_map(Data::Bcd),
+            arb_integer().prop_map(Data::Bcd),
             arb_bits().prop_map(Data::BooleanArray),
             arb_oid().prop_map(Data::ObjectIdentifier),
             arb_static(0..=40).prop_map(Data::MmsString),

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! MMS (ISO 9506): the names of objects, the data values, the types, and the access to variables.
+//! MMS (ISO 9506): the names of objects, the data values, the types, the access to variables, the
+//! errors, and the initiate PDUs.
 //!
-//! The PDUs of MMS share these parts. This module does not decode a whole PDU yet, and no public
-//! function decodes a name or a variable access on its own.
+//! This module does not decode a whole PDU yet. No public function decodes a name, a variable
+//! access, a service error, a reject, or an initiate PDU on its own.
 //!
 //! | Module | Contents |
 //! |---|---|
@@ -11,6 +12,8 @@
 //! | [`data`] | A data value, for example the value of a point |
 //! | [`types`] | A type specification, which describes the type of a variable |
 //! | [`variable`] | The variables that a service is about, and the result for each one |
+//! | [`error`] | A service error, and a reject |
+//! | [`initiate`] | The content of an initiate PDU, and the names of the services |
 //!
 //! A caller writes the members of a structure in reverse order, and then the structure around them:
 //!
@@ -58,20 +61,26 @@
 //!   first one is not a digit. An identifier with more octets is the deviation
 //!   [`Deviation::MmsIdentifierTooLong`]. One with another octet, or with a digit at the start, is
 //!   the deviation [`Deviation::MmsIdentifierCharacter`].
-//! - The fields of a domain-specific name, a floating-point type, and an entry of a list of
-//!   variables have fixed positions. After the last required field, each element that is not the
+//! - The fields of a domain-specific name, a floating-point type, an entry of a list of variables,
+//!   and a reject have fixed positions. After the last required field, each element that is not the
 //!   next field is the deviation [`Deviation::UnknownField`], and the tolerant mode skips it. Each
-//!   element after an unknown one is also unknown, for example an alternate access.
-//! - In the type of an array, the type of a structure, and a component, each field has its own tag.
-//!   A field with another tag is also the deviation [`Deviation::UnknownField`]. A field that comes
-//!   after a later one, or after an equal one, is the deviation [`Deviation::FieldOrder`].
-//! - The decoders do not decode an alternate access, a variable description, or a scattered
-//!   access. They give the octets of such a part, which must be a series of complete BER elements
-//!   at each level.
+//!   element after an unknown one is also unknown, for example an alternate access. A second reason
+//!   in a reject is the one exception: it is always an error.
+//! - In the type of an array, the type of a structure, a component, a service error, an initiate
+//!   PDU, and its detail, each field has its own tag. A field with another tag is also the
+//!   deviation [`Deviation::UnknownField`]. A field that comes after a later one, or after an equal
+//!   one, is the deviation [`Deviation::FieldOrder`].
+//! - The detail of an initiate PDU can have three later fields, with the tag numbers 3, 4, and 5.
+//!   Only one source has them. The decoder skips them and reports nothing.
+//! - The class of a service error has a context tag. A universal tag with a number from 1 to 12 is
+//!   the deviation [`Deviation::MmsErrorClassNotContext`].
+//! - The decoders do not decode an alternate access, a variable description, a scattered access, or
+//!   the service-specific information of an error. They give the octets of such a part, which must
+//!   be a series of complete BER elements at each level.
 //! - The nesting of types has no limit of its own, and [`Limits::max_ber_depth`] bounds it. With
 //!   the default limits, at most seven structures can be around a type that holds no other type.
 //! - The decoders do not judge the other values, for example the characters of a string, the time
-//!   of day in a binary time, or the size in a type.
+//!   of day in a binary time, the size in a type, or the version of MMS.
 //!
 //! The tolerant mode can report a deviation and then return an error.
 //!
@@ -93,6 +102,7 @@
 //!   - A field with its own tag occurs more than one time. The strict mode rejects the deviation
 //!     [`Deviation::FieldOrder`] instead.
 //!   - An element with an explicit tag does not hold exactly one element.
+//!   - A reject has a second reason.
 //! - [`DecodeErrorKind::DepthExceeded`] if data is nested deeper than
 //!   [`Limits::max_mms_data_depth`].
 //! - [`DecodeErrorKind::SizeLimit`] if the content of a value is longer than
@@ -102,22 +112,27 @@
 //!
 //! # Evidence
 //!
-//! The tolerant mode accepts four deviations. The first two have a fact behind them, with a status
-//! and the sources in the [evidence register][evidence]:
+//! The tolerant mode accepts five deviations. The first three have a fact behind them, with a
+//! status and the sources in the [evidence register][evidence]:
 //!
 //! - [`Deviation::MmsIdentifierTooLong`]: a peer can send an identifier with more than 32 octets.
 //!   Status: Unverified.
 //! - [`Deviation::MmsIdentifierCharacter`]: an identifier has only letters, digits, `$`, and `_`,
 //!   and it does not start with a digit. Status: Conflicting, because some sources have the name
 //!   `TASE.2_Version`, which has a dot.
+//! - [`Deviation::MmsErrorClassNotContext`]: the class of a service error has a context tag.
+//!   Status: Conflicting, because the server code of libiec61850 writes a universal tag for one
+//!   class.
 //! - [`Deviation::UnknownField`]: no source shows a peer that sends a field that the definition of
 //!   the sequence does not have.
-//! - [`Deviation::FieldOrder`]: no source shows a peer that sends the fields of a type in a
-//!   different order.
+//! - [`Deviation::FieldOrder`]: no source shows a peer that sends the fields of a type, a service
+//!   error, or an initiate PDU in a different order.
 //!
 //! [evidence]: https://github.com/GhostofGoes/ICCP/blob/main/docs/evidence.md
 
 pub mod data;
+pub mod error;
+pub mod initiate;
 pub mod name;
 #[cfg(test)]
 mod testutil;
@@ -126,7 +141,8 @@ pub mod variable;
 
 use core::iter;
 
-use crate::ber::{Budget, Reader, Tag, Tlv};
+use crate::ber::fields::{Layout, Unknown};
+use crate::ber::{Budget, Reader, Tag, Tlv, decode_integer};
 use crate::dialect::{DecodeCtx, Deviation, Discard, Mode};
 use crate::error::{DecodeError, DecodeErrorKind, Layer};
 use crate::limits::Limits;
@@ -145,12 +161,29 @@ const LARGEST_LIMITS: Limits = Limits::new()
 type DecodeItem<'a, T> =
     fn(&Tlv<'a>, &Reader<'a, '_>, &mut DecodeCtx<'_>) -> Result<T, DecodeError>;
 
-const fn error(kind: DecodeErrorKind, offset: usize) -> DecodeError {
+const fn mms_error(kind: DecodeErrorKind, offset: usize) -> DecodeError {
     DecodeError {
         kind,
         layer: Layer::Mms,
         offset,
     }
+}
+
+/// The layout of a sequence whose fields the decoder reads in this order. It skips no field that
+/// the definition has.
+const fn layout<const N: usize>(read: [Tag; N]) -> Layout<N> {
+    Layout {
+        layer: Layer::Mms,
+        read,
+        skip: &[],
+        ordered: true,
+        unknown: Unknown::Tolerate,
+    }
+}
+
+/// Decodes a field with a signed integer. The caller examines the tag.
+fn integer_field(tlv: &Tlv<'_>) -> Result<i64, DecodeError> {
+    decode_integer(tlv.content).map_err(|kind| mms_error(kind, tlv.offset))
 }
 
 /// Decodes the content of a null element, which has no octet.
@@ -171,7 +204,7 @@ fn only_element<'a, 'b>(
     let mut content = parent.enter(tlv)?;
     let element = read_next(&mut content, tlv)?;
     if !content.is_empty() {
-        return Err(error(DecodeErrorKind::InvalidValue, tlv.offset));
+        return Err(mms_error(DecodeErrorKind::InvalidValue, tlv.offset));
     }
     Ok((element, content))
 }
@@ -195,7 +228,7 @@ fn undecoded<'a>(tlv: &Tlv<'a>, parent: &Reader<'a, '_>) -> Result<&'a [u8], Dec
 /// the sequence.
 fn read_next<'a>(fields: &mut Reader<'a, '_>, parent: &Tlv<'a>) -> Result<Tlv<'a>, DecodeError> {
     if fields.is_empty() {
-        return Err(error(DecodeErrorKind::InvalidValue, parent.offset));
+        return Err(mms_error(DecodeErrorKind::InvalidValue, parent.offset));
     }
     fields.read()
 }
@@ -208,7 +241,7 @@ fn read_required<'a>(
 ) -> Result<Tlv<'a>, DecodeError> {
     let field = read_next(fields, parent)?;
     if field.tag != tag {
-        return Err(error(DecodeErrorKind::InvalidTag, field.offset));
+        return Err(mms_error(DecodeErrorKind::InvalidTag, field.offset));
     }
     Ok(field)
 }
@@ -220,13 +253,18 @@ fn skip_unknown_fields(
 ) -> Result<(), DecodeError> {
     while !fields.is_empty() {
         let field = fields.read()?;
-        let deviation = Deviation::UnknownField {
-            layer: Layer::Mms,
-            tag: field.tag.number,
-        };
-        ctx.tolerate(deviation, Layer::Mms, field.offset)?;
+        skip_unknown_field(&field, ctx)?;
     }
     Ok(())
+}
+
+/// Handles this element as an unknown field.
+fn skip_unknown_field(field: &Tlv<'_>, ctx: &mut DecodeCtx<'_>) -> Result<(), DecodeError> {
+    let deviation = Deviation::UnknownField {
+        layer: Layer::Mms,
+        tag: field.tag.number,
+    };
+    ctx.tolerate(deviation, Layer::Mms, field.offset)
 }
 
 /// Examines and counts the items of a view.

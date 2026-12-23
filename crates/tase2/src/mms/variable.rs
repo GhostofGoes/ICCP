@@ -35,7 +35,7 @@
 use super::data::{Data, decode_data};
 use super::name::{ObjectName, decode_explicit_name};
 use super::{
-    SEQUENCE, count_items, decode_null, decoded_items, error, only_element, read_next,
+    SEQUENCE, count_items, decode_null, decoded_items, mms_error, only_element, read_next,
     skip_unknown_fields, undecoded,
 };
 use crate::ber::{Budget, Reader, Tag, Tlv, Writer, decode_integer, decode_unsigned};
@@ -434,7 +434,7 @@ pub(crate) fn decode_variable_access<'a>(
     match tlv.tag {
         VARIABLES => decode_variable_list(tlv, parent, ctx).map(VariableAccess::Variables),
         LIST_NAME => decode_explicit_name(tlv, parent, ctx).map(VariableAccess::ListName),
-        _ => Err(error(DecodeErrorKind::InvalidTag, tlv.offset)),
+        _ => Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset)),
     }
 }
 
@@ -465,7 +465,7 @@ fn decode_entry<'a>(
     ctx: &mut DecodeCtx<'_>,
 ) -> Result<VariableEntry<'a>, DecodeError> {
     if tlv.tag != SEQUENCE {
-        return Err(error(DecodeErrorKind::InvalidTag, tlv.offset));
+        return Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset));
     }
     let mut fields = parent.enter(tlv)?;
     let variable = read_next(&mut fields, tlv)?;
@@ -498,8 +498,8 @@ fn decode_variable<'a>(
         SCATTERED_ACCESS => undecoded(tlv, parent).map(VariableSpecification::ScatteredAccess),
         INVALIDATED => decode_null(tlv.content)
             .map(|()| VariableSpecification::Invalidated)
-            .map_err(|kind| error(kind, tlv.offset)),
-        _ => Err(error(DecodeErrorKind::InvalidTag, tlv.offset)),
+            .map_err(|kind| mms_error(kind, tlv.offset)),
+        _ => Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset)),
     }
 }
 
@@ -507,10 +507,10 @@ fn decode_address<'a>(tlv: &Tlv<'a>) -> Result<Address<'a>, DecodeError> {
     match tlv.tag {
         NUMERIC => decode_unsigned(tlv.content)
             .map(Address::Numeric)
-            .map_err(|kind| error(kind, tlv.offset)),
+            .map_err(|kind| mms_error(kind, tlv.offset)),
         SYMBOLIC => Ok(Address::Symbolic(tlv.content)),
         UNCONSTRAINED => Ok(Address::Unconstrained(tlv.content)),
-        _ => Err(error(DecodeErrorKind::InvalidTag, tlv.offset)),
+        _ => Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset)),
     }
 }
 
@@ -522,7 +522,7 @@ fn decode_access_result<'a>(
     if tlv.tag == FAILURE {
         return decode_integer(tlv.content)
             .map(|code| AccessResult::Failure(DataAccessError(code)))
-            .map_err(|kind| error(kind, tlv.offset));
+            .map_err(|kind| mms_error(kind, tlv.offset));
     }
     decode_data(tlv, parent, ctx).map(AccessResult::Success)
 }
@@ -537,9 +537,9 @@ mod tests {
     use super::*;
     use crate::dialect::{Deviation, Mode};
     use crate::mms::testutil::{
-        LIMITS, MODES, arb_name, arb_static, assert_all_or_none, assert_ber_limits, assert_both,
-        assert_deviations, ber_error, check_modes, decode_first, domain_specific, element,
-        for_each_change, id, run, tags_except, unknown_field, written,
+        LIMITS, MODES, arb_name, arb_part, arb_static, assert_all_or_none, assert_ber_limits,
+        assert_both, assert_deviations, ber_error, check_modes, decode_first, domain_specific,
+        element, for_each_change, id, run, tags_except, unknown_fields, written,
     };
     use crate::testdata::hex;
 
@@ -700,7 +700,7 @@ mod tests {
         };
         assert_eq!(members.iter().collect::<Vec<_>>(), [Data::Boolean(false)]);
 
-        let invalid = |kind| Err(error(kind, 0));
+        let invalid = |kind| Err(mms_error(kind, 0));
         assert_eq!(
             result(&hex!("8000")),
             invalid(DecodeErrorKind::InvalidValue)
@@ -887,7 +887,7 @@ mod tests {
 
     #[test]
     fn a_tag_that_is_not_permitted_is_an_error() {
-        let wrong = |offset| Err(error(DecodeErrorKind::InvalidTag, offset));
+        let wrong = |offset| Err(mms_error(DecodeErrorKind::InvalidTag, offset));
         for tag in tags_except(&[0xA0, 0xA1]) {
             assert_eq!(access(&[tag, 0x00]), wrong(0));
         }
@@ -925,7 +925,7 @@ mod tests {
             (&hex!("a1028000"), value, 2),
             (&hex!("a0063004a0028000"), value, 6),
         ] {
-            assert_eq!(access(input), Err(error(kind, offset)), "{input:02X?}");
+            assert_eq!(access(input), Err(mms_error(kind, offset)), "{input:02X?}");
         }
     }
 
@@ -954,17 +954,15 @@ mod tests {
                 (name, alternate_access)
             );
 
-            let deviations = deviations.iter();
-            let deviations = deviations.map(|&(tag, offset)| (unknown_field(tag), offset));
             let expected = Ok(VariableAccess::Variables(variables));
-            assert_deviations(decode, &input, &deviations.collect::<Vec<_>>(), &expected);
+            assert_deviations(decode, &input, &unknown_fields(deviations), &expected);
         }
     }
 
     #[test]
     fn a_missing_field_is_an_error() {
         for input in [&hex!("a0023000")[..], &hex!("a080308000000000")] {
-            let expected = Err(error(DecodeErrorKind::InvalidValue, 2));
+            let expected = Err(mms_error(DecodeErrorKind::InvalidValue, 2));
             assert_eq!(access(input), expected);
         }
     }
@@ -1021,7 +1019,7 @@ mod tests {
         let truncated = Err(ber_error(DecodeErrorKind::Truncated, 4));
         let input = hex!("300284003005a0038001");
         assert_both(VariableList::from_encoded, &input, &truncated);
-        let invalid = Err(error(DecodeErrorKind::InvalidTag, 4));
+        let invalid = Err(mms_error(DecodeErrorKind::InvalidTag, 4));
         assert_both(VariableList::from_encoded, &hex!("300284008400"), &invalid);
 
         let items = [
@@ -1042,7 +1040,7 @@ mod tests {
         assert_eq!(results.as_bytes(), content);
         let truncated = Err(ber_error(DecodeErrorKind::Truncated, 4));
         assert_both(AccessResults::from_encoded, &content[..6], &truncated);
-        let invalid = Err(error(DecodeErrorKind::InvalidTag, 4));
+        let invalid = Err(mms_error(DecodeErrorKind::InvalidTag, 4));
         assert_both(AccessResults::from_encoded, &hex!("8a0241428100"), &invalid);
 
         // The views of a list with no item.
@@ -1133,17 +1131,6 @@ mod tests {
             arb_static(0..=300).prop_map(Address::Symbolic),
             arb_static(0..=300).prop_map(Address::Unconstrained),
         ]
-    }
-
-    /// Complete elements, for a part that is not decoded.
-    fn arb_part() -> impl Strategy<Value = &'static [u8]> {
-        let item = (0x80..=0x85_u8, vec(any::<u8>(), 0..5))
-            .prop_map(|(tag, octets)| element(tag, &octets))
-            .prop_recursive(3, 8, 3, |item| {
-                (0xA0..=0xA5_u8, vec(item, 0..3))
-                    .prop_map(|(tag, items)| element(tag, &items.concat()))
-            });
-        vec(item, 0..3).prop_map(|items| &*items.concat().leak())
     }
 
     fn arb_entry() -> impl Strategy<Value = VariableEntry<'static>> {

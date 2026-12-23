@@ -60,6 +60,12 @@ pub(crate) const ACCEPT: &[u8] = &hex!(
     a203020100a305a103020100a40406022902a503020102be2e282c020103a027a92580027d008101\
     14820114830104a416800101810305fb00820c036e1d000000000064000198"
 );
+/// The MMS initiate request at the end of `CONNECT`.
+pub(crate) const INITIATE_REQUEST: &[u8] =
+    &hex!("a82580027d00810114820114830104a416800101810305fb00820c036e1d000000000064000198");
+/// The MMS initiate response at the end of `ACCEPT`.
+pub(crate) const INITIATE_RESPONSE: &[u8] =
+    &hex!("a92580027d00810114820114830104a416800101810305fb00820c036e1d000000000064000198");
 /// Session data with one presentation PDV that holds an MMS confirmed request.
 pub(crate) const DATA: &[u8] = &hex!("01000100610f300d020103a008a0060202114f8200");
 /// The MMS PDU inside `DATA`.
@@ -75,4 +81,13 @@ fn the_length_octets_agree_with_the_vectors() {
     }
     assert_eq!(usize::from(DATA[5]), DATA.len() - 6);
     assert!(DATA.ends_with(DATA_MMS));
+}
+
+#[test]
+fn the_initiate_vectors_are_the_ends_of_the_handshake_vectors() {
+    for (spdu, pdu) in [(CONNECT, INITIATE_REQUEST), (ACCEPT, INITIATE_RESPONSE)] {
+        assert!(spdu.ends_with(pdu));
+        // The length octet shows that the vector is the whole PDU.
+        assert_eq!((pdu.len(), usize::from(pdu[1])), (39, 37));
+    }
 }

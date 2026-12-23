@@ -8,8 +8,8 @@ use proptest::collection::{SizeRange, vec};
 use proptest::prelude::*;
 
 use super::name::{Identifier, ObjectName};
-use super::{DecodeItem, error};
-use crate::ber::{Budget, Reader, Writer};
+use super::{DecodeItem, mms_error};
+use crate::ber::{BitString, Budget, Reader, Writer};
 use crate::dialect::{DecodeCtx, Deviation, DeviationSink, Mode};
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
 use crate::limits::Limits;
@@ -82,7 +82,7 @@ pub(super) fn assert_deviations<'a, T: Debug + PartialEq>(
     expected: &Result<T, DecodeError>,
 ) {
     let (first, offset) = deviations[0];
-    let rejected = Err(error(DecodeErrorKind::Rejected(first), offset));
+    let rejected = Err(mms_error(DecodeErrorKind::Rejected(first), offset));
     let (result, reported) = run(decode, Mode::Strict, &LIMITS, input);
     assert_eq!((result, reported), (rejected, vec![]), "{input:02X?}");
     let (result, reported) = run(decode, Mode::Tolerant, &LIMITS, input);
@@ -193,6 +193,14 @@ pub(super) const fn unknown_field(tag: u32) -> Deviation {
     }
 }
 
+/// Returns the deviations for unknown fields with these tag numbers and offsets.
+pub(super) fn unknown_fields(fields: &[(u32, usize)]) -> Deviations {
+    let fields = fields.iter();
+    fields
+        .map(|&(tag, offset)| (unknown_field(tag), offset))
+        .collect()
+}
+
 /// Returns each tag of one octet that is not one of these.
 pub(super) fn tags_except(tags: &[u8]) -> impl Iterator<Item = u8> {
     // The universal number 0 is reserved, and 1F starts a longer tag.
@@ -233,6 +241,28 @@ pub(super) const fn domain_specific<'a>(domain: &'a [u8], item: &'a [u8]) -> Obj
 /// Octets that a value can borrow. The test does not free them.
 pub(super) fn arb_static(len: impl Into<SizeRange>) -> impl Strategy<Value = &'static [u8]> {
     vec(any::<u8>(), len).prop_map(|octets| &*octets.leak())
+}
+
+/// An integer, whose shortest form can have each length.
+pub(super) fn arb_integer() -> impl Strategy<Value = i64> {
+    (any::<i64>(), 0..64_u32).prop_map(|(value, shift)| value >> shift)
+}
+
+pub(super) fn arb_bits() -> impl Strategy<Value = BitString<'static>> {
+    (0..8_u8, arb_static(0..=3)).prop_map(|(unused_bits, bytes)| BitString {
+        unused_bits: if bytes.is_empty() { 0 } else { unused_bits },
+        bytes,
+    })
+}
+
+/// Complete elements, for a part that is not decoded.
+pub(super) fn arb_part() -> impl Strategy<Value = &'static [u8]> {
+    let item = (0x80..=0x85_u8, vec(any::<u8>(), 0..5))
+        .prop_map(|(tag, octets)| element(tag, &octets))
+        .prop_recursive(3, 8, 3, |item| {
+            (0xA0..=0xA5_u8, vec(item, 0..3)).prop_map(|(tag, items)| element(tag, &items.concat()))
+        });
+    vec(item, 0..3).prop_map(|items| &*items.concat().leak())
 }
 
 /// An identifier, which is standard or has 1 to 300 random octets.
