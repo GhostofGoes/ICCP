@@ -127,13 +127,13 @@ Both modes accept these variations, although a standard does not permit them. No
 
 ## MMS PDU names
 
-The `decode` command names an MMS PDU from its first octet. It does not decode the PDU.
+The first octet of an MMS PDU gives its type.
 
 | Fact | Status | Sources | Code |
 |---|---|---|---|
-| The first octets of a confirmed request and response are `A0` and `A1`, and that of an unconfirmed PDU is `A3`. For an initiate request and response, they are `A8` and `A9` | `Confirmed` | The reference capture. The module of Wireshark: [note 02][n02], section 2.1. Captures in [note 16][n16] show `A0`, `A3`, and `A8` | `cli::decode`, test `the_reference_capture_decodes_in_tolerant_mode` |
-| The requests and the responses for cancel (`85`, `86`) and conclude (`8B`, `8C`) are primitive | `Unverified` | The MMS module of Wireshark: [note 02][n02], section 2.1 | `cli::decode`, test `a_primitive_mms_pdu_prints_its_name` |
-| The first octets of the other PDUs are `A2`, `A4`, `A7`, `AA`, and `AD` | `Unverified` | The MMS module of Wireshark: [note 02][n02], section 2.1 | `cli::decode`, test `the_first_octet_gives_the_name_of_an_mms_pdu` |
+| The first octets of a confirmed request and response are `A0` and `A1`, and that of an unconfirmed PDU is `A3`. For an initiate request and response, they are `A8` and `A9` | `Confirmed` | The reference capture. The module of Wireshark: [note 02][n02], section 2.1. Captures in [note 16][n16] show `A0`, `A3`, and `A8` | `mms`, test `the_reference_capture_decodes_in_tolerant_mode` |
+| The requests and the responses for cancel (`85`, `86`) and conclude (`8B`, `8C`) are primitive | `Unverified` | The MMS module of Wireshark: [note 02][n02], section 2.1 | `mms`, test `decodes_each_type_of_pdu` |
+| The first octets of the other PDUs are `A2`, `A4`, `A7`, `AA`, and `AD` | `Unverified` | The MMS module of Wireshark: [note 02][n02], section 2.1 | `mms`, test `decodes_each_type_of_pdu` |
 
 ## MMS identifiers
 

@@ -5,7 +5,8 @@
 //! [`run`] writes one line for each PDU from COTP to MMS, except the presentation PDU of a data
 //! transfer. The capture is not trusted, and the output can go to a terminal. A line therefore
 //! never holds an octet of a PDU as text: it has only fixed words, numbers, addresses, and octets
-//! in hexadecimal.
+//! in hexadecimal. The line of an MMS PDU has the counts of its variables, values, and names, and
+//! not their content.
 
 use std::cell::RefCell;
 use std::fmt::{self, Display, Formatter};
@@ -19,6 +20,11 @@ use crate::dialect::{Deviation, DeviationSink, Mode};
 use crate::dissect::{Dissector, Event, Side};
 use crate::error::{DecodeError, Layer};
 use crate::limits::Limits;
+use crate::mms::Pdu;
+use crate::mms::error::ServiceError;
+use crate::mms::initiate::{Initiate, confirmed_service_name, unconfirmed_service_name};
+use crate::mms::service::{Request, Response, UnconfirmedService};
+use crate::mms::variable::VariableAccess;
 use crate::presentation;
 use crate::session::{ConnectAccept, Release, Spdu};
 use crate::tpkt;
@@ -536,37 +542,143 @@ fn fmt_entity(
     }
 }
 
-fn fmt_mms(f: &mut Formatter<'_>, pdu: &[u8]) -> fmt::Result {
-    let octet = pdu.first().copied().unwrap_or_default();
-    match mms_name(octet) {
-        Some(name) => write!(f, "MMS {name}")?,
-        None => write!(f, "MMS unknown-{octet:#04x}")?,
+fn fmt_mms(f: &mut Formatter<'_>, pdu: &Pdu<'_>) -> fmt::Result {
+    write!(f, "MMS {}", pdu.name())?;
+    match pdu {
+        Pdu::ConfirmedRequest(request) => {
+            write!(f, " invoke={}", request.invoke_id)?;
+            fmt_request(f, &request.service)
+        }
+        Pdu::ConfirmedResponse(response) => {
+            write!(f, " invoke={}", response.invoke_id)?;
+            fmt_response(f, &response.service)
+        }
+        Pdu::ConfirmedError(error) => {
+            write!(f, " invoke={}", error.invoke_id)?;
+            fmt_service_error(f, &error.error)
+        }
+        Pdu::Unconfirmed(unconfirmed) => fmt_unconfirmed(f, &unconfirmed.service),
+        Pdu::Reject(reject) => {
+            fmt_field(f, "invoke", reject.original_invoke_id)?;
+            fmt_code(f, "category", reject.category_name(), reject.category)?;
+            fmt_code(f, "code", reject.code_name(), reject.code)
+        }
+        Pdu::CancelRequest(invoke_id) | Pdu::CancelResponse(invoke_id) => {
+            write!(f, " invoke={invoke_id}")
+        }
+        Pdu::CancelError(error) => {
+            write!(f, " invoke={}", error.original_invoke_id)?;
+            fmt_service_error(f, &error.error)
+        }
+        Pdu::InitiateRequest(initiate) | Pdu::InitiateResponse(initiate) => {
+            fmt_initiate(f, initiate)
+        }
+        Pdu::InitiateError(error) | Pdu::ConcludeError(error) => fmt_service_error(f, error),
+        Pdu::ConcludeRequest | Pdu::ConcludeResponse => Ok(()),
     }
-    write!(f, " len={}", pdu.len())
 }
 
-/// Returns the name of the MMS PDU with this first octet.
-///
-/// The source is `docs/research/02-osi-mms-stack-and-security.md`, section 2.1. Four of the PDUs
-/// are primitive.
-const fn mms_name(octet: u8) -> Option<&'static str> {
-    Some(match octet {
-        0xA0 => "confirmed-request",
-        0xA1 => "confirmed-response",
-        0xA2 => "confirmed-error",
-        0xA3 => "unconfirmed",
-        0xA4 => "reject",
-        0x85 => "cancel-request",
-        0x86 => "cancel-response",
-        0xA7 => "cancel-error",
-        0xA8 => "initiate-request",
-        0xA9 => "initiate-response",
-        0xAA => "initiate-error",
-        0x8B => "conclude-request",
-        0x8C => "conclude-response",
-        0xAD => "conclude-error",
-        _ => return None,
-    })
+fn fmt_request(f: &mut Formatter<'_>, service: &Request<'_>) -> fmt::Result {
+    let number = service.number();
+    fmt_service(f, confirmed_service_name(number), number)?;
+    match service {
+        Request::Read(read) => fmt_access(f, &read.access),
+        Request::Write(write) => {
+            fmt_access(f, &write.access)?;
+            write!(f, " values={}", write.data.len())
+        }
+        Request::DefineNamedVariableList(define) => {
+            write!(f, " variables={}", define.variables.len())
+        }
+        Request::GetNamedVariableListAttributes(_) => f.write_str(" list"),
+        Request::DeleteNamedVariableList(delete) => {
+            fmt_field(f, "names", delete.names.map(|names| names.len()))
+        }
+        Request::GetNameList(_)
+        | Request::Identify
+        | Request::GetVariableAccessAttributes(_)
+        | Request::Other(_) => Ok(()),
+    }
+}
+
+fn fmt_response(f: &mut Formatter<'_>, service: &Response<'_>) -> fmt::Result {
+    let number = service.number();
+    fmt_service(f, confirmed_service_name(number), number)?;
+    match service {
+        Response::GetNameList(list) => {
+            write!(f, " names={}", list.identifiers.len())?;
+            f.write_str(if list.more_follows { " more" } else { "" })
+        }
+        Response::Read(read) => {
+            if let Some(access) = &read.access {
+                fmt_access(f, access)?;
+            }
+            write!(f, " results={}", read.results.len())
+        }
+        Response::Write(write) => write!(f, " results={}", write.results.len()),
+        Response::GetNamedVariableListAttributes(list) => {
+            write!(f, " variables={}", list.variables.len())
+        }
+        Response::Identify(_)
+        | Response::GetVariableAccessAttributes(_)
+        | Response::DefineNamedVariableList
+        | Response::DeleteNamedVariableList(_)
+        | Response::Other(_) => Ok(()),
+    }
+}
+
+fn fmt_unconfirmed(f: &mut Formatter<'_>, service: &UnconfirmedService<'_>) -> fmt::Result {
+    let number = service.number();
+    fmt_service(f, unconfirmed_service_name(number), number)?;
+    match service {
+        UnconfirmedService::InformationReport(report) => {
+            fmt_access(f, &report.access)?;
+            write!(f, " results={}", report.results.len())
+        }
+        UnconfirmedService::EventNotification(_) | UnconfirmedService::Other(_) => Ok(()),
+    }
+}
+
+/// Writes the name of a service, or its number if it has no name.
+fn fmt_service(f: &mut Formatter<'_>, name: Option<&str>, number: u32) -> fmt::Result {
+    match name {
+        Some(name) => write!(f, " {name}"),
+        None => write!(f, " service-{number}"),
+    }
+}
+
+/// Writes the count of the variables, or the word `list` if the PDU has only the name of a list.
+fn fmt_access(f: &mut Formatter<'_>, access: &VariableAccess<'_>) -> fmt::Result {
+    match access {
+        VariableAccess::Variables(variables) => write!(f, " variables={}", variables.len()),
+        VariableAccess::ListName(_) => f.write_str(" list"),
+    }
+}
+
+fn fmt_initiate(f: &mut Formatter<'_>, initiate: &Initiate<'_>) -> fmt::Result {
+    let calling = initiate.max_outstanding_calling;
+    let called = initiate.max_outstanding_called;
+    fmt_field(f, "pdu-size", initiate.local_detail)?;
+    write!(f, " outstanding={calling}/{called}")?;
+    fmt_field(f, "nesting", initiate.nesting_level)
+}
+
+fn fmt_service_error(f: &mut Formatter<'_>, error: &ServiceError<'_>) -> fmt::Result {
+    fmt_code(f, "class", error.class_name(), error.class)?;
+    fmt_code(f, "code", error.code_name(), error.code)
+}
+
+/// Writes a field with the name of a code, or with its number if it has no name.
+fn fmt_code(
+    f: &mut Formatter<'_>,
+    field: &str,
+    name: Option<&str>,
+    number: impl Display,
+) -> fmt::Result {
+    match name {
+        Some(name) => write!(f, " {field}={name}"),
+        None => write!(f, " {field}={number}"),
+    }
 }
 
 #[cfg(test)]
@@ -583,10 +695,15 @@ mod tests {
     use crate::acse::{Aare, Aarq, Abort, Diagnostic};
     use crate::ber::{Oid, Writer};
     use crate::cotp::{self, Disconnect};
+    use crate::dialect::{DecodeCtx, Discard};
     use crate::error::EncodeError;
+    use crate::mms;
     use crate::presentation::{Cp, CpParams, Cpa, Cpr};
     use crate::session::{self, Refuse};
-    use crate::testdata::{ACCEPT, CC, CONNECT, CR, DATA};
+    use crate::testdata::{
+        ACCEPT, CC, CONNECT, CR, DATA, DATA_MMS, INITIATE_REQUEST, INITIATE_RESPONSE, REPORT_ACK,
+        hex,
+    };
 
     const CALLER: ([u8; 4], u16) = ([192, 0, 2, 1], 50_000);
     const CALLED: ([u8; 4], u16) = ([192, 0, 2, 2], 102);
@@ -627,7 +744,7 @@ mod tests {
     // The lines of the frame `dt(DATA)`.
     const DT: &str = "COTP DT eot=1 len=21";
     const SES_DATA: &str = "SES DATA user-data=17";
-    const MMS: &str = "MMS confirmed-request len=8";
+    const MMS: &str = "MMS confirmed-request invoke=4431 identify";
 
     /// Returns the octets that `write` writes to an empty writer.
     fn encoded(write: impl FnOnce(&mut Writer<'_>) -> Result<(), EncodeError>) -> Vec<u8> {
@@ -1439,38 +1556,30 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_first_octet_gives_the_name_of_an_mms_pdu() {
-        let names = [
-            (0xA0, "confirmed-request"),
-            (0xA1, "confirmed-response"),
-            (0xA2, "confirmed-error"),
-            (0xA3, "unconfirmed"),
-            (0xA4, "reject"),
-            (0x85, "cancel-request"),
-            (0x86, "cancel-response"),
-            (0xA7, "cancel-error"),
-            (0xA8, "initiate-request"),
-            (0xA9, "initiate-response"),
-            (0xAA, "initiate-error"),
-            (0x8B, "conclude-request"),
-            (0x8C, "conclude-response"),
-            (0xAD, "conclude-error"),
-            // No PDU has the other form of these four octets.
-            (0xA5, "unknown-0xa5"),
-            (0xA6, "unknown-0xa6"),
-            (0xAB, "unknown-0xab"),
-            (0xAC, "unknown-0xac"),
-            (0xAE, "unknown-0xae"),
-            (0x9F, "unknown-0x9f"),
-            (0x05, "unknown-0x05"),
-        ];
-        for (octet, name) in names {
-            assert_summaries(&[(
-                Event::Mms(&[octet, 0x01, 0x00]),
-                &format!("MMS {name} len=3"),
-            )]);
+    /// Asserts the text for each of these MMS PDUs, without the name of the layer.
+    #[track_caller]
+    fn assert_mms_summaries(cases: &[(&[u8], &str)]) {
+        let limits = Limits::default();
+        for (octets, expected) in cases {
+            let mut sink = Discard;
+            let mut ctx = DecodeCtx::new(Mode::Strict, &limits, &mut sink);
+            let pdu = mms::decode(octets, &mut ctx).unwrap();
+            assert_summaries(&[(Event::Mms(pdu), &format!("MMS {expected}"))]);
         }
+    }
+
+    /// Gives these MMS PDUs of the caller to the command. The first PDU is in the packet 3.
+    fn decode_mms(pdus: &[&[u8]]) -> (u32, Vec<String>) {
+        let mut talk = Talk::new();
+        for pdu in pdus {
+            let tsdu = encoded(|w| {
+                w.prepend(pdu)?;
+                presentation::wrap_user_data(w, 3)?;
+                session::wrap_data(w)
+            });
+            talk = talk.send(Side::Caller, &dt(&tsdu));
+        }
+        talk.decode(tolerant())
     }
 
     #[test]
@@ -1481,25 +1590,228 @@ mod tests {
             &[0x8B, 0],
             &[0x8C, 0],
         ];
-        let mut talk = Talk::new();
-        for pdu in pdus {
-            let tsdu = encoded(|w| {
-                w.prepend(pdu)?;
-                presentation::wrap_user_data(w, 3)?;
-                session::wrap_data(w)
-            });
-            talk = talk.send(Side::Caller, &dt(&tsdu));
-        }
-        let (errors, mut lines) = talk.decode(tolerant());
+        let (errors, mut lines) = decode_mms(&pdus);
         assert_eq!(errors, 0);
         lines.retain(|line| line.contains(" MMS "));
         assert_eq!(
             lines,
             [
-                "3 caller MMS cancel-request len=3",
-                "4 caller MMS cancel-response len=3",
-                "5 caller MMS conclude-request len=2",
-                "6 caller MMS conclude-response len=2",
+                "3 caller MMS cancel-request invoke=5",
+                "4 caller MMS cancel-response invoke=5",
+                "5 caller MMS conclude-request",
+                "6 caller MMS conclude-response",
+            ]
+        );
+    }
+
+    #[test]
+    fn prints_the_invoke_id_and_the_service() {
+        assert_mms_summaries(&[
+            (DATA_MMS, "confirmed-request invoke=4431 identify"),
+            (
+                &hex!("a009020500ffffffff8300"),
+                "confirmed-request invoke=4294967295 rename",
+            ),
+            (
+                &hex!("a1050201078b00"),
+                "confirmed-response invoke=7 defineNamedVariableList",
+            ),
+            // The number 1 is `getNameList` in a confirmed PDU.
+            (&hex!("a302a100"), "unconfirmed unsolicitedStatus"),
+        ]);
+    }
+
+    #[test]
+    fn prints_the_number_of_a_service_with_no_name() {
+        assert_mms_summaries(&[
+            (
+                &hex!("a0060201079f5700"),
+                "confirmed-request invoke=7 service-87",
+            ),
+            (
+                &hex!("a1060201079f5700"),
+                "confirmed-response invoke=7 service-87",
+            ),
+            (&hex!("a3028300"), "unconfirmed service-3"),
+        ]);
+    }
+
+    #[test]
+    fn prints_the_counts_of_a_service_with_values() {
+        assert_mms_summaries(&[
+            (
+                &hex!("a017020107a412a110a00e3005a0038001413005a003800142"),
+                "confirmed-request invoke=7 read variables=2",
+            ),
+            (
+                &hex!("a00c020107a407a105a103800141"),
+                "confirmed-request invoke=7 read list",
+            ),
+            (
+                &hex!("a10d020107a408a10680010a850105"),
+                "confirmed-response invoke=7 read results=2",
+            ),
+            (
+                &hex!("a111020107a40ca005a103800141a103850105"),
+                "confirmed-response invoke=7 read list results=1",
+            ),
+            (
+                &hex!("a016020107a511a0073005a003800141a006850105850106"),
+                "confirmed-request invoke=7 write variables=1 values=2",
+            ),
+            (
+                &hex!("a10a020107a5058100800103"),
+                "confirmed-response invoke=7 write results=2",
+            ),
+            (
+                &hex!("a30ca00aa103800141a003850105"),
+                "unconfirmed informationReport list results=1",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn prints_the_counts_of_a_service_for_objects() {
+        assert_mms_summaries(&[
+            (
+                &hex!("a00e020107a109a003800100a1028000"),
+                "confirmed-request invoke=7 getNameList",
+            ),
+            (
+                &hex!("a00a020107a605a003800141"),
+                "confirmed-request invoke=7 getVariableAccessAttributes",
+            ),
+            (
+                &hex!("a10d020107a608800100a203850110"),
+                "confirmed-response invoke=7 getVariableAccessAttributes",
+            ),
+            (
+                &hex!("a018020107ab13800141a00e3005a0038001413005a003800142"),
+                "confirmed-request invoke=7 defineNamedVariableList variables=2",
+            ),
+            (
+                &hex!("a008020107ac03800141"),
+                "confirmed-request invoke=7 getNamedVariableListAttributes list",
+            ),
+            (
+                &hex!("a111020107ac0c800100a1073005a003800142"),
+                "confirmed-response invoke=7 getNamedVariableListAttributes variables=1",
+            ),
+            (
+                &hex!("a010020107ad0b800100a106800141800142"),
+                "confirmed-request invoke=7 deleteNamedVariableList names=2",
+            ),
+            // The scope 3 needs no name.
+            (
+                &hex!("a008020107ad03800103"),
+                "confirmed-request invoke=7 deleteNamedVariableList",
+            ),
+            (
+                &hex!("a10b020107ad06800102810101"),
+                "confirmed-response invoke=7 deleteNamedVariableList",
+            ),
+            (
+                &hex!("a317a215a003800141a103800142820140a406800400000001"),
+                "unconfirmed eventNotification",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn prints_the_count_of_a_name_list() {
+        assert_mms_summaries(&[
+            (
+                &hex!("a10d020107a108a0061a01411a0142"),
+                "confirmed-response invoke=7 getNameList names=2 more",
+            ),
+            (
+                &hex!("a110020107a10ba0061a01411a0142810100"),
+                "confirmed-response invoke=7 getNameList names=2",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn prints_the_values_of_an_initiate_request() {
+        assert_mms_summaries(&[
+            (
+                INITIATE_REQUEST,
+                "initiate-request pdu-size=32000 outstanding=20/20 nesting=4",
+            ),
+            (
+                INITIATE_RESPONSE,
+                "initiate-response pdu-size=32000 outstanding=20/20 nesting=4",
+            ),
+            // The PDU does not have the two optional values.
+            (
+                &hex!("a813810105820106a40b8001018102054082020308"),
+                "initiate-request outstanding=5/6",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn prints_the_class_and_the_code_of_an_error() {
+        assert_mms_summaries(&[
+            (
+                &hex!("a20a800107a205a003870102"),
+                "confirmed-error invoke=7 class=access code=object-non-existent",
+            ),
+            (
+                &hex!("a20a800107a205a003870163"),
+                "confirmed-error invoke=7 class=access code=99",
+            ),
+            (
+                &hex!("a70a800107a105a0038a0101"),
+                "cancel-error invoke=7 class=cancel code=invoke-id-unknown",
+            ),
+            (
+                &hex!("aa05a003880100"),
+                "initiate-error class=initiate code=other",
+            ),
+            (
+                &hex!("ad05a003890101"),
+                "conclude-error class=conclude code=further-communication-required",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn prints_the_category_and_the_code_of_a_reject() {
+        assert_mms_summaries(&[
+            (
+                &hex!("a406800105810101"),
+                "reject invoke=5 category=confirmed-requestPDU code=unrecognized-service",
+            ),
+            (
+                &hex!("a403850100"),
+                "reject category=pdu-error code=unknown-pdu-type",
+            ),
+            (&hex!("a4038501ff"), "reject category=pdu-error code=-1"),
+        ]);
+    }
+
+    #[test]
+    fn prints_counts_and_no_name() {
+        let identify = hex!("a111020107a20c800454455354810142820143");
+        let names = hex!("a113020107a10ea0091a04544553541a0142810100");
+        let pdus: [&[u8]; 3] = [REPORT_ACK, &identify, &names];
+        for pdu in pdus {
+            assert!(pdu.windows(4).any(|octets| octets == b"TEST"));
+        }
+        let (errors, mut lines) = decode_mms(&pdus);
+        assert_eq!(errors, 0);
+        // The second text is the name in hexadecimal.
+        for name in ["TEST", "54455354"] {
+            assert!(!lines.concat().contains(name));
+        }
+        lines.retain(|line| line.contains(" MMS "));
+        assert_eq!(
+            lines,
+            [
+                "3 caller MMS unconfirmed informationReport variables=2 results=2",
+                "4 caller MMS confirmed-response invoke=7 identify",
+                "5 caller MMS confirmed-response invoke=7 getNameList names=2",
             ]
         );
     }

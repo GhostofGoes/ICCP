@@ -486,7 +486,7 @@ mod tests {
     };
     use crate::mms::variable::{AccessResult, VariableEntry, VariableList, VariableSpecification};
     use crate::mms::{ConfirmedResponse, Pdu, Unconfirmed, decode};
-    use crate::testdata::hex;
+    use crate::testdata::{REPORT_ACK, hex};
 
     type Outcome<'a> = Result<Pdu<'a>, DecodeError>;
 
@@ -629,13 +629,7 @@ mod tests {
 
     #[test]
     fn decodes_a_report_with_two_variables() {
-        // Note 16. The four octets of the time value are zero here.
-        let octets = hex!(
-            "a35ba059a046301fa01da11b1a04544553541a135472616e736665725f5265706f72745f41434b\
-             3023a021a11f1a04544553541a175472616e736665725f5365745f54696d655f5374616d70\
-             a00fa2078601008a008a00850400000000"
-        );
-        let Pdu::Unconfirmed(pdu) = strict(&octets).unwrap() else {
+        let Pdu::Unconfirmed(pdu) = strict(REPORT_ACK).unwrap() else {
             panic!("not unconfirmed")
         };
         let UnconfirmedService::InformationReport(report) = pdu.service else {
@@ -656,7 +650,7 @@ mod tests {
             .map(|item| VariableSpecification::Name(domain_specific(b"TEST", item)));
         assert!(variables.iter().map(|entry| entry.variable).eq(names));
         // The integer is not in its shortest form, and a list keeps its octets.
-        assert_eq!(written(|w| Pdu::Unconfirmed(pdu).encode(w)), octets);
+        assert_eq!(written(|w| Pdu::Unconfirmed(pdu).encode(w)), REPORT_ACK);
     }
 
     #[test]

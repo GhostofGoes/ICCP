@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The handshake of the reference capture, for the tests of each layer.
+//! The handshake of the reference capture, for the tests of each layer, and an information report.
 //!
-//! `docs/research/02-osi-mms-stack-and-security.md`, section 1.6, describes these PDUs. They are
-//! in frames 5, 8, 11, 14, and 17 of `testdata/captures/wireshark-wiki/mms.pcap.gz`.
+//! `docs/research/02-osi-mms-stack-and-security.md`, section 1.6, describes the PDUs of the
+//! handshake. They are in frames 5, 8, 11, 14, and 17 of
+//! `testdata/captures/wireshark-wiki/mms.pcap.gz`.
 
 #![expect(
     clippy::arithmetic_side_effects,
@@ -70,14 +71,23 @@ pub(crate) const INITIATE_RESPONSE: &[u8] =
 pub(crate) const DATA: &[u8] = &hex!("01000100610f300d020103a008a0060202114f8200");
 /// The MMS PDU inside `DATA`.
 pub(crate) const DATA_MMS: &[u8] = &hex!("a0060202114f8200");
+/// An MMS PDU that acknowledges a report. It has the values of two variables.
+///
+/// The source is `docs/research/16-blog-posts.md`. The four octets of the time value are zero here.
+pub(crate) const REPORT_ACK: &[u8] = &hex!(
+    "\
+    a35ba059a046301fa01da11b1a04544553541a135472616e736665725f5265706f72745f41434b30\
+    23a021a11f1a04544553541a175472616e736665725f5365745f54696d655f5374616d70a00fa207\
+    8601008a008a00850400000000"
+);
 
 #[test]
 fn the_length_octets_agree_with_the_vectors() {
     for tpdu in [CR, CC] {
         assert_eq!(usize::from(tpdu[0]), tpdu.len() - 1);
     }
-    for spdu in [CONNECT, ACCEPT] {
-        assert_eq!(usize::from(spdu[1]), spdu.len() - 2);
+    for pdu in [CONNECT, ACCEPT, REPORT_ACK] {
+        assert_eq!(usize::from(pdu[1]), pdu.len() - 2);
     }
     assert_eq!(usize::from(DATA[5]), DATA.len() - 6);
     assert!(DATA.ends_with(DATA_MMS));

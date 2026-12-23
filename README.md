@@ -34,7 +34,7 @@ These are the first lines of the output:
 11 192.0.2.1:1089 > 192.0.2.2:102 SES CONNECT version=2 calling-ssel=0001 called-ssel=0002 user-data=166
 11 192.0.2.1:1089 > 192.0.2.2:102 PRES CP calling-psel=00000001 called-psel=00000002 contexts=1:2.2.1.0.1,3:1.0.9506.2.1
 11 192.0.2.1:1089 > 192.0.2.2:102 ACSE AARQ context=1.0.9506.1.1 called=1.1.2/2 calling=1.1.1/1
-11 192.0.2.1:1089 > 192.0.2.2:102 MMS initiate-request len=39
+11 192.0.2.1:1089 > 192.0.2.2:102 MMS initiate-request pdu-size=32000 outstanding=20/20 nesting=4
 ```
 
 The example shows the documentation addresses `192.0.2.1` and `192.0.2.2` in place of the two addresses of the capture.
@@ -49,7 +49,7 @@ The `tase2` crate has one feature, and it is off by default:
 
 | Feature | Content |
 |---|---|
-| No feature | The BER codec, the five layers below MMS, and the dissector that joins them. This part is `no_std` and needs `alloc` |
+| No feature | The BER codec, the five layers below MMS, the MMS codec, and the dissector that joins them. This part is `no_std` and needs `alloc` |
 | `cli` | The program `tase2` with the command `decode`. This part uses the standard library |
 
 The minimum Rust version is 1.100. It rises only in a minor release. The protocol crate forbids `unsafe` code.

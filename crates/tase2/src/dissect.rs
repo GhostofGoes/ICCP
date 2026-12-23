@@ -3,37 +3,38 @@
 //! The dissector, which joins the layers of one TCP connection, up to the MMS PDUs.
 //!
 //! A [`Dissector`] takes the octets that each side of the connection sends, in order. It gives an
-//! [`Event`] for each PDU from COTP to MMS, except the presentation PDU of a data transfer. It does
-//! not decode the MMS PDUs.
+//! [`Event`] with each decoded PDU from COTP to MMS, except the presentation PDU of a data
+//! transfer.
 //!
 //! ```
 //! use tase2::ber::Writer;
 //! use tase2::dialect::{Deviation, Mode};
 //! use tase2::dissect::{Dissector, Event, Side};
 //! use tase2::limits::Limits;
+//! use tase2::mms::Pdu;
 //! use tase2::{cotp, presentation, session, tpkt};
 //!
 //! // One MMS PDU in the presentation context 3, with the headers of the four layers that carry it.
 //! let mut buf = [0; 64];
 //! let mut writer = Writer::new(&mut buf);
-//! writer.prepend(&[0xA0, 0x03, 0x02, 0x01, 0x05])?;
+//! Pdu::CancelRequest(5).encode(&mut writer)?;
 //! presentation::wrap_user_data(&mut writer, 3)?;
 //! session::wrap_data(&mut writer)?;
 //! cotp::wrap_data(&mut writer, true)?;
 //! tpkt::wrap(&mut writer)?;
 //!
 //! let mut dissector = Dissector::new(Mode::Tolerant, Limits::default());
-//! let (mut deviations, mut errors, mut mms) = (Vec::new(), Vec::new(), Vec::new());
+//! let (mut deviations, mut errors, mut cancelled) = (Vec::new(), Vec::new(), Vec::new());
 //! let mut bytes = writer.as_bytes();
 //! while !bytes.is_empty() {
 //!     let result = dissector.push(Side::Caller, &mut bytes, &mut deviations, &mut |event| {
-//!         if let Event::Mms(pdu) = event {
-//!             mms.push(pdu.to_vec());
+//!         if let Event::Mms(Pdu::CancelRequest(invoke_id)) = event {
+//!             cancelled.push(invoke_id);
 //!         }
 //!     });
 //!     errors.extend(result.err());
 //! }
-//! assert_eq!(mms, [[0xA0, 0x03, 0x02, 0x01, 0x05]]);
+//! assert_eq!(cancelled, [5]);
 //! assert_eq!(errors, []);
 //! // The dissector did not see the CP of this connection.
 //! assert_eq!(deviations, [Deviation::PresentationContextAssumed { id: 3 }]);
@@ -151,6 +152,7 @@ use crate::cotp::{self, Data, Reassembler, Tpdu};
 use crate::dialect::{DecodeCtx, Deviation, DeviationSink, Discard, Mode};
 use crate::error::{DecodeError, DecodeErrorKind, Layer};
 use crate::limits::Limits;
+use crate::mms::{self, Pdu};
 use crate::presentation::{self, Pdv, PdvValue};
 use crate::session::{self, ConnectAccept, Refuse, Spdu};
 use crate::tpkt::{self, Frame};
@@ -203,8 +205,9 @@ pub enum Event<'a> {
     PresentationAbort(presentation::Abort<'a>),
     /// An APDU of ACSE.
     Acse(Apdu<'a>),
-    /// One MMS PDU, which is a whole BER element. The dissector does not decode it.
-    Mms(&'a [u8]),
+    /// An MMS PDU, which is the value of a presentation data value in the context of MMS, or the
+    /// user information of an APDU of ACSE.
+    Mms(Pdu<'a>),
 }
 
 /// Decodes the octets of one TCP connection.
@@ -851,8 +854,7 @@ impl Layers<'_> {
             return Err(error(DecodeErrorKind::InvalidValue, Layer::Presentation));
         };
         if syntax == Syntax::Mms {
-            (self.each)(Event::Mms(value));
-            return Ok(());
+            return self.decode_mms(value);
         }
         let apdu = acse::decode(value, &mut self.ctx)?;
         (self.each)(Event::Acse(apdu));
@@ -870,7 +872,12 @@ impl Layers<'_> {
         {
             return Err(error(DecodeErrorKind::InvalidValue, Layer::Acse));
         }
-        (self.each)(Event::Mms(information.single_asn1));
+        self.decode_mms(information.single_asn1)
+    }
+
+    fn decode_mms(&mut self, value: &[u8]) -> Result<(), DecodeError> {
+        let pdu = mms::decode(value, &mut self.ctx)?;
+        (self.each)(Event::Mms(pdu));
         Ok(())
     }
 
@@ -919,8 +926,9 @@ mod tests {
     use crate::ber::{Oid, Tag, Writer};
     use crate::dialect::Discard;
     use crate::error::EncodeError;
+    use crate::mms::service::Request;
     use crate::presentation::{CpParams, CpaParams};
-    use crate::testdata::{ACCEPT, CC, CONNECT, CR, DATA, DATA_MMS};
+    use crate::testdata::{ACCEPT, CC, CONNECT, CR, DATA, DATA_MMS, hex};
 
     const MODES: [Mode; 2] = [Mode::Strict, Mode::Tolerant];
 
@@ -965,6 +973,15 @@ mod tests {
         let (last, first) = parts.split_last().unwrap();
         let first = first.iter().flat_map(|part| dt(false, part));
         first.chain(dt(true, last)).collect()
+    }
+
+    /// Returns a frame with an RLRQ that has this MMS PDU in its user information.
+    fn rlrq_with(pdu: &[u8]) -> Vec<u8> {
+        let release = Apdu::Rlrq(acse::Release {
+            user_information: Some(External::new(pdu)),
+            ..acse::Release::default()
+        });
+        data(1, &apdu(&release))
     }
 
     /// Returns user data with one PDV that holds one element.
@@ -1078,6 +1095,14 @@ mod tests {
             Event::Acse(Apdu::Abrt(_)) => "abrt",
             Event::Mms(_) => "mms",
         }
+    }
+
+    /// Returns the record of an event with this MMS PDU, as [`drain`] writes it.
+    fn mms_record(octets: &[u8]) -> String {
+        let (limits, mut sink) = (Limits::default(), Discard);
+        let mut ctx = DecodeCtx::new(Mode::Strict, &limits, &mut sink);
+        let pdu = mms::decode(octets, &mut ctx).unwrap();
+        format!("mms {:?}", Event::Mms(pdu))
     }
 
     /// Returns the name of each event. An event is recorded as its name, a space, and its content.
@@ -1227,7 +1252,25 @@ mod tests {
                 "mms", "dt", "data", "mms"
             ]
         );
-        assert_eq!(seen[14], format!("mms {:?}", Event::Mms(DATA_MMS)));
+        assert_eq!(seen[14], mms_record(DATA_MMS));
+    }
+
+    #[test]
+    fn gives_a_decoded_mms_pdu() {
+        for mode in MODES {
+            let mut run = Run::connected(mode, Limits::default());
+            let mut requests = vec![];
+            let mut each = |event: Event<'_>| {
+                if let Event::Mms(Pdu::ConfirmedRequest(request)) = event {
+                    requests.push((request.invoke_id, request.service == Request::Identify));
+                }
+            };
+            let frame = tpkt_dt(DATA);
+            let result = run
+                .d
+                .push(run.side, &mut &frame[..], &mut Discard, &mut each);
+            assert_eq!((result, requests), (Ok(()), vec![(4431, true)]));
+        }
     }
 
     #[test]
@@ -1477,18 +1520,49 @@ mod tests {
         run.push(&tpkt_dt(DATA)).gives(&DATA_EVENTS, &[]);
     }
 
+    #[test]
+    fn an_error_in_an_mms_pdu_names_the_mms_layer() {
+        // An element that is not a PDU, a PDU with no invoke ID, and one that ends in its invoke
+        // ID. The reader finds the last error.
+        let cases: [(&[u8], DecodeError); 3] = [
+            (
+                &hex!("3000"),
+                error(DecodeErrorKind::UnknownPdu, Layer::Mms, 0),
+            ),
+            (
+                &hex!("a0028200"),
+                error(DecodeErrorKind::InvalidTag, Layer::Mms, 2),
+            ),
+            (
+                &hex!("a003020211"),
+                error(DecodeErrorKind::Truncated, Layer::Ber, 2),
+            ),
+        ];
+        for (octets, expected) in cases {
+            for mode in MODES {
+                let mut run = Run::connected(mode, Limits::default());
+                run.push(&data(3, octets))
+                    .gives(&["dt", "data"], &[expected]);
+                run.push(&rlrq_with(octets))
+                    .gives(&["dt", "data", "rlrq"], &[expected]);
+                run.push(&tpkt_dt(DATA)).gives(&DATA_EVENTS, &[]);
+                assert_eq!(run.deviations, []);
+            }
+        }
+    }
+
     /// The value of the frame of `embedding`, which is an MMS PDU of the connection.
     const EMBEDDED_MMS: &[u8] = &[0xA0, 0x06, 0x02, 0x02, 0x0B, 0xAD, 0x82, 0x00];
 
     /// Returns a correct frame whose value holds the octets of two more full frames, and the offset
     /// of the first of these frames. Both are data TPDUs with the EOT mark, and the second one has
-    /// a data TSDU.
+    /// a data TSDU. The value is an unconfirmed PDU with a service that the codec does not decode.
     fn embedding(reserved: u8) -> (Vec<u8>, usize) {
         let embedded = [tpkt_dt(&[0xEE]), data(3, EMBEDDED_MMS)].concat();
         let value = encoded(|w| {
             let start = w.mark();
-            w.octets(Tag::universal(4), &[&[0xAA; 60], &embedded[..]].concat())?;
-            w.wrap(Tag::context(0).constructed(), start)
+            w.octets(Tag::context(1), &[&[0xAA; 60], &embedded[..]].concat())?;
+            w.wrap(Tag::context(3).constructed(), start)
         });
         let mut frame = data(3, &value);
         frame[1] = reserved;
@@ -1519,7 +1593,7 @@ mod tests {
             let mut run = Run::connected(mode, Limits::default());
             let (frame, offset) = embedding(0);
             run.push(&frame);
-            assert!(!run.seen[2].contains(&format!("{:?}", Event::Mms(EMBEDDED_MMS))));
+            assert_ne!(run.seen[2], mms_record(EMBEDDED_MMS));
             run.gives(&DATA_EVENTS, &[]);
             // The embedded octets are two full frames.
             run.push(&frame[offset..])
@@ -1726,7 +1800,7 @@ mod tests {
         run.push(&dt(false, &[0xEE; 9])).gives(&["dt"], &[]);
         run.push(&rejected).gives(&[], &[rejection]);
         run.push(&tpkt_dt(DATA));
-        assert_eq!(run.seen[2], format!("mms {:?}", Event::Mms(DATA_MMS)));
+        assert_eq!(run.seen[2], mms_record(DATA_MMS));
         run.gives(&DATA_EVENTS, &[]);
     }
 
@@ -1950,7 +2024,7 @@ mod tests {
         for mode in MODES {
             let mut run = Run::connected(mode, Limits::default());
             run.push(&frame[..40]).resync().push(&frame[offset..]);
-            assert_eq!(run.seen[3], format!("mms {:?}", Event::Mms(EMBEDDED_MMS)));
+            assert_eq!(run.seen[3], mms_record(EMBEDDED_MMS));
             run.gives(&["dt", "dt", "data", "mms"], &[]);
         }
     }
@@ -2777,8 +2851,10 @@ mod tests {
             w.prepend(&user_data(3, &aarq(None)))?;
             presentation::wrap_cp(w, &params)
         }));
+        // The identifier 3 has its usual meaning, so the decoder of MMS gets the AARQ.
+        let unknown = error(DecodeErrorKind::UnknownPdu, Layer::Mms, 0);
         run.push(&second)
-            .gives(&["dt", "connect", "cp", "mms"], &[]);
+            .gives(&["dt", "connect", "cp"], &[unknown]);
         assert_eq!(run.deviations, [assumed(3)]);
         // These events do not start a new period.
         run.push(&second)
@@ -2894,7 +2970,7 @@ mod tests {
         for (value, name) in apdus {
             let mut run = Run::connected(Mode::Strict, Limits::default());
             run.push(&data(1, &apdu(&value)));
-            assert_eq!(run.seen[3], format!("mms {:?}", Event::Mms(DATA_MMS)));
+            assert_eq!(run.seen[3], mms_record(DATA_MMS));
             run.gives(&["dt", "data", name, "mms"], &[]);
         }
     }
@@ -2921,7 +2997,7 @@ mod tests {
             let mut run = Run::connected(mode, Limits::default());
             for reference in [None, Some(3)] {
                 run.push(&data(1, &aarq(reference)));
-                assert_eq!(run.seen[3], format!("mms {:?}", Event::Mms(DATA_MMS)));
+                assert_eq!(run.seen[3], mms_record(DATA_MMS));
                 run.gives(&["dt", "data", "aarq", "mms"], &[]);
             }
             for reference in [1, 9] {
@@ -3091,6 +3167,7 @@ mod tests {
         let cpa = [
             0x31, 0x09, 0xA0, 0x03, 0x80, 0x01, 0x01, 0xA2, 0x02, 0x8F, 0x00,
         ];
+        let request = hex!("a00702010782008f00");
         // Each row has a frame with one deviation, and the place of the deviation in the input of
         // the decoder that finds it.
         let cases = [
@@ -3110,6 +3187,8 @@ mod tests {
                 2,
             ),
             (data(1, &[0x62, 0x02, 0x8F, 0x00]), unknown(acse), acse, 2),
+            (data(3, &request), unknown(Layer::Mms), Layer::Mms, 7),
+            (rlrq_with(&request), unknown(Layer::Mms), Layer::Mms, 7),
         ];
         for (frame, deviation, layer, offset) in cases {
             let rejected = error(DecodeErrorKind::Rejected(deviation), layer, offset);
@@ -3136,13 +3215,19 @@ mod tests {
         let cpa = encoded(|w| presentation::wrap_cpa(w, &results));
         let size = (DecodeErrorKind::SizeLimit, Layer::Presentation);
         let count = (DecodeErrorKind::ElementLimit, Layer::Ber);
-        // The user data of the last row has five elements, and its AARQ has seven.
+        let short_value = Limits::default().with_max_mms_value_len(1);
+        let value = (DecodeErrorKind::SizeLimit, Layer::Mms);
+        let report = hex!("a30da00ba103800141a00485020100");
+        // The user data of the row with the AARQ has five elements, and the AARQ has seven. The
+        // report in the last two rows has one value, which is an integer of two octets.
         let cases = [
             (one_context, connect(&[(1, ACSE), (3, MMS)]), size),
             (one_context, accept_with(&cpa), size),
             (elements(1), refuse_with(&[0x30, 0x02, 0x80, 0x00]), count),
             (elements(1), abort_with(&[0xA0, 0x02, 0x80, 0x00]), count),
             (elements(5), data(1, &aarq(None)), count),
+            (short_value, data(3, &report), value),
+            (short_value, rlrq_with(&report), value),
         ];
         for (limits, frame, expected) in cases {
             for mode in MODES {

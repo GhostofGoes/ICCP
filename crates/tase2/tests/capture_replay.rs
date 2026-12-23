@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Gives the reference capture to the dissector and to the `decode` command, and compares the
-//! counts of its PDUs and the first lines.
+//! counts of its PDUs and services, and the first lines.
 
 #![cfg(feature = "cli")]
 
@@ -21,6 +21,11 @@ mod helpers {
     use tase2::dissect::{Dissector, Event, Side};
     use tase2::error::DecodeError;
     use tase2::limits::Limits;
+    use tase2::mms::Pdu;
+    use tase2::mms::data::Data;
+    use tase2::mms::initiate::{confirmed_service_name, unconfirmed_service_name};
+    use tase2::mms::service::{Request, UnconfirmedService};
+    use tase2::mms::variable::VariableAccess;
     use tase2::session::Spdu;
 
     /// What the dissector gives for one connection.
@@ -28,8 +33,17 @@ mod helpers {
     pub(crate) struct Counts {
         /// The count of each type of PDU, with one name for all MMS PDUs.
         pdus: BTreeMap<&'static str, u32>,
-        /// The count of the MMS PDUs with each first octet.
-        pub(crate) mms_by_tag: BTreeMap<u8, u32>,
+        /// The count of the MMS PDUs with each name.
+        pub(crate) mms: BTreeMap<&'static str, u32>,
+        /// The count of the MMS PDUs with each service, by the name of the PDU and the name of the
+        /// service.
+        pub(crate) services: BTreeMap<(&'static str, &'static str), u32>,
+        /// The count of variables in each information report. It is `None` for a report that names
+        /// a variable list.
+        pub(crate) report_variables: Vec<Option<usize>>,
+        /// The values of each write request. An item is the count of members of a structure, or
+        /// `None` for another value.
+        pub(crate) written_values: Vec<Vec<Option<usize>>>,
         /// Each error, with the number of its packet.
         pub(crate) errors: Vec<(u32, DecodeError)>,
         /// The count of the sides that lost their framing.
@@ -56,15 +70,48 @@ mod helpers {
                 Event::Acse(Apdu::Aarq(_)) => "aarq",
                 Event::Acse(Apdu::Aare(_)) => "aare",
                 Event::Mms(pdu) => {
-                    let count = self.mms_by_tag.entry(pdu[0]).or_default();
-                    *count = count.saturating_add(1);
+                    self.add_mms(&pdu);
                     "mms"
                 }
                 _ => "other",
             };
-            let count = self.pdus.entry(pdu).or_default();
-            *count = count.saturating_add(1);
+            increment(&mut self.pdus, pdu);
         }
+
+        fn add_mms(&mut self, pdu: &Pdu<'_>) {
+            increment(&mut self.mms, pdu.name());
+            let service = match pdu {
+                Pdu::ConfirmedRequest(request) => {
+                    if let Request::Write(write) = request.service {
+                        let members = write.data.iter().map(|value| match value {
+                            Data::Structure(members) => Some(members.len()),
+                            _ => None,
+                        });
+                        self.written_values.push(members.collect());
+                    }
+                    confirmed_service_name(request.service.number())
+                }
+                Pdu::ConfirmedResponse(response) => {
+                    confirmed_service_name(response.service.number())
+                }
+                Pdu::Unconfirmed(unconfirmed) => {
+                    if let UnconfirmedService::InformationReport(report) = unconfirmed.service {
+                        self.report_variables.push(match report.access {
+                            VariableAccess::Variables(variables) => Some(variables.len()),
+                            VariableAccess::ListName(_) => None,
+                        });
+                    }
+                    unconfirmed_service_name(unconfirmed.service.number())
+                }
+                _ => return,
+            };
+            increment(&mut self.services, (pdu.name(), service.unwrap()));
+        }
+    }
+
+    fn increment<K: Ord>(counts: &mut BTreeMap<K, u32>, key: K) {
+        let count = counts.entry(key).or_default();
+        *count = count.saturating_add(1);
     }
 
     pub(crate) const REFERENCE_CAPTURE: &str = concat!(
@@ -171,6 +218,7 @@ mod helpers {
     }
 }
 
+use std::collections::BTreeMap;
 use std::process::Stdio;
 
 use helpers::{
@@ -205,11 +253,16 @@ fn the_reference_capture_decodes_in_tolerant_mode() {
     assert_eq!((counts.of("cp"), counts.of("cpa")), (1, 1));
     assert_eq!((counts.of("aarq"), counts.of("aare")), (1, 1));
     assert_eq!(counts.of("other"), 0);
-    // The first octet of an MMS PDU gives its type: confirmed request and response, unconfirmed,
-    // and initiate request and response.
     assert_eq!(
-        counts.mms_by_tag,
-        [(0xA0, 23), (0xA1, 23), (0xA3, 115), (0xA8, 1), (0xA9, 1)].into()
+        counts.mms,
+        [
+            ("confirmed-request", 23),
+            ("confirmed-response", 23),
+            ("unconfirmed", 115),
+            ("initiate-request", 1),
+            ("initiate-response", 1),
+        ]
+        .into()
     );
     assert_eq!(counts.deviations, []);
 }
@@ -221,6 +274,47 @@ fn the_reference_capture_also_decodes_in_strict_mode() {
     assert_eq!(counts.errors, []);
     assert_eq!(counts.framing_lost, 0);
     assert_eq!(counts, replay(&connection, Mode::Tolerant));
+}
+
+#[test]
+fn the_reference_capture_has_the_services_of_note_09() {
+    let connection = reference_connection();
+    let confirmed = [
+        ("identify", 7),
+        ("read", 6),
+        ("getNameList", 2),
+        ("getNamedVariableListAttributes", 4),
+        ("write", 4),
+    ];
+    let mut services = BTreeMap::from([(("unconfirmed", "informationReport"), 115)]);
+    for (service, count) in confirmed {
+        for pdu in ["confirmed-request", "confirmed-response"] {
+            services.insert((pdu, service), count);
+        }
+    }
+    for mode in [Mode::Tolerant, Mode::Strict] {
+        let counts = replay(&connection, mode);
+        assert_eq!((counts.errors, counts.deviations), (vec![], vec![]));
+        assert_eq!(counts.services, services);
+        assert_eq!(counts.mms["initiate-request"], 1);
+        assert_eq!(counts.mms["initiate-response"], 1);
+
+        let mut variables = counts.report_variables;
+        assert_eq!(variables.len(), 115);
+        variables.retain(Option::is_some);
+        assert_eq!(variables, [Some(7)]);
+        // Each request writes one value, which is a structure with 12 members.
+        assert_eq!(counts.written_values, vec![vec![Some(12)]; 4]);
+
+        let mut options = DecodeOptions::default();
+        options.mode = mode;
+        let mut out = Vec::new();
+        assert_eq!(run(reference_capture(), &options, &mut out).unwrap(), 0);
+        let text = String::from_utf8(out).unwrap();
+        for word in [" ERROR ", " NOTE "] {
+            assert!(!text.contains(word), "{word}");
+        }
+    }
 }
 
 #[test]
@@ -287,14 +381,20 @@ fn prints_the_handshake_of_the_reference_capture() {
             "PRES CP calling-psel=00000001 called-psel=00000002 \
              contexts=1:2.2.1.0.1,3:1.0.9506.2.1",
             "ACSE AARQ context=1.0.9506.1.1 called=1.1.2/2 calling=1.1.1/1",
-            "MMS initiate-request len=39",
+            "MMS initiate-request pdu-size=32000 outstanding=20/20 nesting=4",
         ]
     );
+    let count = |start: &str| {
+        let summaries = text.lines().map(|line| split_line(line).1);
+        summaries.filter(|text| text.starts_with(start)).count()
+    };
     assert_eq!(
-        text.lines()
-            .filter(|line| line.contains(" MMS unconfirmed "))
-            .count(),
-        115
+        count("MMS unconfirmed informationReport list results="),
+        114
+    );
+    assert_eq!(
+        count("MMS unconfirmed informationReport variables=7 results=7"),
+        1
     );
     for summary in [
         "PRES CPA responding-psel=00000002 results=0,0",
