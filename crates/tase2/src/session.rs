@@ -235,8 +235,8 @@ pub struct ConnectAccept<'a> {
     pub called_ssel: Option<&'a [u8]>,
     /// The user data. It is empty if the PDU has none.
     pub user_data: &'a [u8],
-    /// `true` if a CONNECT has parameter 194, which holds the user data in place of parameter 193.
-    /// It is also `true` if that parameter has a length of zero.
+    /// `true` if a CONNECT has parameter 194, and parameter 193 is absent or has a length of zero.
+    /// The user data is then the value of parameter 194, which can also have a length of zero.
     pub extended_user_data: bool,
 }
 
@@ -312,8 +312,8 @@ pub struct Release<'a> {
 ///   of its SPDU or of its group. Also if a parameter that the decoder reads has a length that is
 ///   not permitted.
 /// - [`DecodeErrorKind::InvalidValue`] if a parameter that the decoder reads occurs two times, or
-///   if the parameters 193 and 194 occur together (X.225 7.1.1). The strict mode rejects a repeated
-///   parameter by its order.
+///   if the parameters 193 and 194 both have octets (X.225 7.1.1). The strict mode rejects a
+///   repeated parameter by its order.
 /// - [`DecodeErrorKind::Rejected`] in the strict mode for each deviation of the list above.
 pub fn decode<'a>(tsdu: &'a [u8], ctx: &mut DecodeCtx<'_>) -> Result<Spdu<'a>, DecodeError> {
     let truncated = error(DecodeErrorKind::Truncated, 0);
@@ -488,9 +488,10 @@ struct Values<'a> {
     reason: Option<&'a [u8]>,
     calling_ssel: Option<&'a [u8]>,
     called_ssel: Option<&'a [u8]>,
-    /// The value of parameter 193 or 194. An SPDU cannot have both.
+    /// The value of parameter 193. If it has octets, parameter 194 has none.
     user_data: Option<&'a [u8]>,
-    extended_user_data: bool,
+    /// The value of parameter 194.
+    extended_user_data: Option<&'a [u8]>,
 }
 
 impl<'a> Values<'a> {
@@ -534,7 +535,10 @@ impl<'a> Values<'a> {
             return Err(error(DecodeErrorKind::InvalidLength, parameter.len_offset));
         }
         *slot = Some(parameter.value);
-        self.extended_user_data |= matches!(field, Field::ExtendedUserData);
+        let has_octets = |value: Option<&[u8]>| value.is_some_and(|value| !value.is_empty());
+        if has_octets(self.user_data) && has_octets(self.extended_user_data) {
+            return Err(error(DecodeErrorKind::InvalidValue, parameter.code_offset));
+        }
         if matches!(parameter.rule, Rule::ConnectUserData) && len > MAX_CONNECT_USER_DATA {
             let deviation = Deviation::SessionUserDataOver512;
             ctx.tolerate(deviation, Layer::Session, parameter.len_offset)?;
@@ -551,11 +555,14 @@ impl<'a> Values<'a> {
             Field::Reason => &mut self.reason,
             Field::CallingSsel => &mut self.calling_ssel,
             Field::CalledSsel => &mut self.called_ssel,
-            Field::UserData | Field::ExtendedUserData => &mut self.user_data,
+            Field::UserData => &mut self.user_data,
+            Field::ExtendedUserData => &mut self.extended_user_data,
         }
     }
 
     fn connect_accept(self) -> ConnectAccept<'a> {
+        let user_data = self.user_data.unwrap_or_default();
+        let extended_user_data = self.extended_user_data.filter(|_| user_data.is_empty());
         ConnectAccept {
             protocol_options: first(self.protocol_options),
             version: first(self.version),
@@ -565,8 +572,8 @@ impl<'a> Values<'a> {
             },
             calling_ssel: self.calling_ssel.filter(|ssel| !ssel.is_empty()),
             called_ssel: self.called_ssel.filter(|ssel| !ssel.is_empty()),
-            user_data: self.user_data.unwrap_or_default(),
-            extended_user_data: self.extended_user_data,
+            user_data: extended_user_data.unwrap_or(user_data),
+            extended_user_data: extended_user_data.is_some(),
         }
     }
 
@@ -1475,21 +1482,49 @@ mod tests {
 
     #[test]
     fn user_data_and_extended_user_data_together_are_an_error() {
-        for (parameters, offset) in [
-            (&[0xC1, 0x01, 0xAA, 0xC2, 0x01, 0xBB][..], 5),
-            (&[0xC1, 0x00, 0xC2, 0x01, 0xBB], 4),
-            (&[0xC1, 0x01, 0xAA, 0xC2, 0x00], 5),
-        ] {
-            let error = session_error(DecodeErrorKind::InvalidValue, offset);
-            assert_both(&unit(CN, parameters), Err(error));
-        }
-        let error = session_error(DecodeErrorKind::InvalidValue, 5);
-        assert_deviations(
-            &unit(CN, &[0xC2, 0x01, 0xAA, 0xC1, 0x01, 0xBB]),
-            &[Deviation::SessionParameterOrder],
-            5,
-            Err(error),
+        let error = |offset| Err(session_error(DecodeErrorKind::InvalidValue, offset));
+        let input = unit(CN, &[0xC1, 0x01, 0xAA, 0xC2, 0x01, 0xBB]);
+        assert_both(&input, error(5));
+        let order = [Deviation::SessionParameterOrder];
+        let input = unit(CN, &[0xC2, 0x01, 0xAA, 0xC1, 0x01, 0xBB]);
+        assert_deviations(&input, &order, 5, error(5));
+        // The error comes before a report of more than 512 octets in parameter 193.
+        let input = unit(
+            CN,
+            &[&[0xC2, 0x01, 0xAA], &unit(193, &[0; 513])[..]].concat(),
         );
+        assert_deviations(&input, &order, 7, error(7));
+    }
+
+    #[test]
+    fn user_data_with_a_length_of_zero_does_not_hide_the_other_user_data() {
+        // The parameters, the two fields, and the parameters that `encode` writes.
+        type Row<'a> = (&'a [u8], &'a [u8], bool, &'a [u8]);
+        let connect = |user_data, extended_user_data| {
+            Spdu::Connect(ConnectAccept {
+                user_data,
+                extended_user_data,
+                ..ConnectAccept::default()
+            })
+        };
+        let cases: [Row<'_>; 5] = [
+            (&[0xC1, 1, 0xAA, 0xC2, 0], &[0xAA], false, &[0xC1, 1, 0xAA]),
+            (&[0xC1, 0, 0xC2, 1, 0xBB], &[0xBB], true, &[0xC2, 1, 0xBB]),
+            (&[0xC1, 0, 0xC2, 0], &[], true, &[0xC2, 0]),
+            (&[0xC2, 0], &[], true, &[0xC2, 0]),
+            (&[0xC1, 0], &[], false, &[]),
+        ];
+        for (parameters, user_data, extended, canonical) in cases {
+            let spdu = connect(user_data, extended);
+            assert_both(&unit(CN, parameters), Ok(spdu));
+            assert_eq!(encoded(&spdu), Ok(unit(CN, canonical)));
+        }
+        // The same rule applies in the wrong order.
+        let order = [Deviation::SessionParameterOrder];
+        let input = unit(CN, &[0xC2, 0, 0xC1, 1, 0xAA]);
+        assert_deviations(&input, &order, 4, Ok(connect(&[0xAA], false)));
+        let input = unit(CN, &[0xC2, 1, 0xBB, 0xC1, 0]);
+        assert_deviations(&input, &order, 5, Ok(connect(&[0xBB], true)));
     }
 
     #[test]

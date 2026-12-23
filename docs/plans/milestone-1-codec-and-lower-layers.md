@@ -1461,6 +1461,7 @@ The code differs from the task text above in the points of this table. The task 
 | 9 | `SessionUnknownParameter` is now `SessionParameterNotPermitted`, for a code that X.225 defines only for another SPDU or position. The decoder skips an undefined code in both modes. Two assertions of the test `applies_the_two_modes` changed | X.225 tells a receiver to ignore an undefined code |
 | 9 | A length of three octets for a value below 255 is the new deviation `SessionLengthNotShortest` | X.225 does not permit that form |
 | 9 | A length of zero means that an optional parameter is absent, a selector has 1 to 16 octets, and a data TSDU needs user information | X.225 has these rules, and the task text omits them |
+| 9 | In a CONNECT, the parameters 193 and 194 are an error together only if both have octets. `extended_user_data` is `true` only if parameter 194 occurs and parameter 193 has no octets | A length of zero means that the parameter is absent |
 | 9 | A DATA TRANSFER or a GIVE TOKENS with a parameter gives `UnknownPdu` | No known ICCP peer uses the segments of the session layer |
 | 10 and 11 | Fields in a wrong order are the new deviation `FieldOrder` | A conformant encoder writes the fields in the order of the definition |
 | 10 | The decoder skips an unknown field of a CP in both modes. It is a deviation only in the other PPDUs. The test `applies_limits_and_modes` changed | X.226 tells a receiver to ignore an undefined element in a CP |
