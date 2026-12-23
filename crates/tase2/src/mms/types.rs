@@ -26,7 +26,7 @@
 
 use super::name::{Identifier, ObjectName, decode_explicit_name, decode_identifier};
 use super::{
-    SEQUENCE, count_items, decode_null, decode_only, decoded_items, layout, mms_error,
+    SEQUENCE, count_items, decode_null, decode_only, decoded_items, flag_field, layout, mms_error,
     only_element, read_required, skip_unknown_fields,
 };
 use crate::ber::fields::{Layout, read_fields};
@@ -386,7 +386,7 @@ fn decode_array<'a>(
     let [packed, elements, element] = read_fields(&mut fields, &ARRAY_FIELDS, ctx)?;
     let (elements, element) = elements.zip(element).ok_or(missing)?;
     Ok(TypeSpecification::Array {
-        packed: decode_packed(packed)?,
+        packed: flag_field(packed)?,
         elements: decode_unsigned(elements.content)
             .map_err(|kind| mms_error(kind, elements.offset))?,
         element: decode_nested(&element, &fields, ctx)?,
@@ -403,7 +403,7 @@ fn decode_structure<'a>(
     let [packed, components] = read_fields(&mut fields, &STRUCTURE_FIELDS, ctx)?;
     let components = components.ok_or(missing)?;
     Ok(TypeSpecification::Structure {
-        packed: decode_packed(packed)?,
+        packed: flag_field(packed)?,
         components: Components::examine(components.content, fields.enter(&components)?, ctx)?,
     })
 }
@@ -441,13 +441,6 @@ fn decode_floating_point<'a>(
     Ok(TypeSpecification::FloatingPoint {
         format_width,
         exponent_width,
-    })
-}
-
-/// Decodes the field `packed`, whose default value is `false`.
-fn decode_packed(field: Option<Tlv<'_>>) -> Result<bool, DecodeError> {
-    field.map_or(Ok(false), |field| {
-        decode_bool(field.content).map_err(|kind| mms_error(kind, field.offset))
     })
 }
 

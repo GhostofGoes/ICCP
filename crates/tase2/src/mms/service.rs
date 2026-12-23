@@ -3,8 +3,9 @@
 //! The services, which are the content of the PDUs `confirmed-request`, `confirmed-response`, and
 //! `unconfirmed`.
 //!
-//! The codec does not decode the content of a service yet. It gives each service as an element with
-//! its tag, and the tag has the number of the service:
+//! The module [`read_write`](super::read_write) has the content of the services that the codec
+//! decodes. The codec gives each other service as an element with its tag, and the tag has the
+//! number of the service:
 //!
 //! ```
 //! use tase2::ber::Tag;
@@ -18,30 +19,52 @@
 //!
 //! The [module documentation of `mms`](super) has the rules of the decoder and the evidence.
 
+use super::read_write::{
+    INFORMATION_REPORT, InformationReport, READ, ReadRequest, ReadResponse, WRITE, WriteRequest,
+    WriteResponse, decode_information_report, decode_read_request, decode_read_response,
+    decode_write_request, decode_write_response,
+};
 use super::{RawElement, decode_raw, mms_error};
-use crate::ber::{Class, Reader, Tlv, Writer};
+use crate::ber::{Class, Reader, Tag, Tlv, Writer};
+use crate::dialect::DecodeCtx;
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError};
 
 /// The service of a confirmed request.
+///
+/// The number in each description is the octet of the tag, in hexadecimal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Request<'a> {
+    /// Read variables (`A4`).
+    Read(ReadRequest<'a>),
+    /// Write variables (`A5`).
+    Write(WriteRequest<'a>),
     /// A service that the codec does not decode.
     Other(RawElement<'a>),
 }
 
 /// The service of a confirmed response.
+///
+/// The number in each description is the octet of the tag, in hexadecimal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Response<'a> {
+    /// The result of a read (`A4`).
+    Read(ReadResponse<'a>),
+    /// The result of a write (`A5`).
+    Write(WriteResponse<'a>),
     /// A service that the codec does not decode.
     Other(RawElement<'a>),
 }
 
 /// The service of an unconfirmed PDU.
+///
+/// The number in each description is the octet of the tag, in hexadecimal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum UnconfirmedService<'a> {
+    /// Values that the peer reports (`A0`).
+    InformationReport(InformationReport<'a>),
     /// A service that the codec does not decode.
     Other(RawElement<'a>),
 }
@@ -55,6 +78,8 @@ impl Request<'_> {
     #[must_use]
     pub const fn number(&self) -> u32 {
         match self {
+            Self::Read(_) => READ.number,
+            Self::Write(_) => WRITE.number,
             Self::Other(element) => element.tag.number,
         }
     }
@@ -62,6 +87,8 @@ impl Request<'_> {
     /// Writes the service. After an error, a part of it can remain.
     pub(super) fn encode(&self, w: &mut Writer<'_>) -> Result<(), EncodeError> {
         match self {
+            Self::Read(request) => request.encode(w),
+            Self::Write(request) => request.encode(w),
             Self::Other(element) => element.encode(w),
         }
     }
@@ -76,6 +103,8 @@ impl Response<'_> {
     #[must_use]
     pub const fn number(&self) -> u32 {
         match self {
+            Self::Read(_) => READ.number,
+            Self::Write(_) => WRITE.number,
             Self::Other(element) => element.tag.number,
         }
     }
@@ -83,6 +112,8 @@ impl Response<'_> {
     /// Writes the service. After an error, a part of it can remain.
     pub(super) fn encode(&self, w: &mut Writer<'_>) -> Result<(), EncodeError> {
         match self {
+            Self::Read(response) => response.encode(w),
+            Self::Write(response) => response.encode(w),
             Self::Other(element) => element.encode(w),
         }
     }
@@ -97,6 +128,7 @@ impl UnconfirmedService<'_> {
     #[must_use]
     pub const fn number(&self) -> u32 {
         match self {
+            Self::InformationReport(_) => INFORMATION_REPORT.number,
             Self::Other(element) => element.tag.number,
         }
     }
@@ -104,6 +136,7 @@ impl UnconfirmedService<'_> {
     /// Writes the service. After an error, a part of it can remain.
     pub(super) fn encode(&self, w: &mut Writer<'_>) -> Result<(), EncodeError> {
         match self {
+            Self::InformationReport(report) => report.encode(w),
             Self::Other(element) => element.encode(w),
         }
     }
@@ -114,8 +147,13 @@ impl UnconfirmedService<'_> {
 pub(super) fn decode_request<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
+    ctx: &mut DecodeCtx<'_>,
 ) -> Result<Request<'a>, DecodeError> {
-    decode_other(tlv, parent).map(Request::Other)
+    match tlv.tag {
+        READ => decode_read_request(tlv, parent, ctx).map(Request::Read),
+        WRITE => decode_write_request(tlv, parent, ctx).map(Request::Write),
+        _ => decode_other(tlv, parent, &[READ, WRITE]).map(Request::Other),
+    }
 }
 
 /// Decodes the element at the place of the service in a confirmed response. `parent` is the reader
@@ -123,8 +161,13 @@ pub(super) fn decode_request<'a>(
 pub(super) fn decode_response<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
+    ctx: &mut DecodeCtx<'_>,
 ) -> Result<Response<'a>, DecodeError> {
-    decode_other(tlv, parent).map(Response::Other)
+    match tlv.tag {
+        READ => decode_read_response(tlv, parent, ctx).map(Response::Read),
+        WRITE => decode_write_response(tlv, parent, ctx).map(Response::Write),
+        _ => decode_other(tlv, parent, &[READ, WRITE]).map(Response::Other),
+    }
 }
 
 /// Decodes the element at the place of the service in an unconfirmed PDU. `parent` is the reader
@@ -132,13 +175,27 @@ pub(super) fn decode_response<'a>(
 pub(super) fn decode_unconfirmed_service<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
+    ctx: &mut DecodeCtx<'_>,
 ) -> Result<UnconfirmedService<'a>, DecodeError> {
-    decode_other(tlv, parent).map(UnconfirmedService::Other)
+    match tlv.tag {
+        INFORMATION_REPORT => {
+            decode_information_report(tlv, parent, ctx).map(UnconfirmedService::InformationReport)
+        }
+        _ => decode_other(tlv, parent, &[INFORMATION_REPORT]).map(UnconfirmedService::Other),
+    }
 }
 
 /// Returns the element of a service that the codec does not decode. Each service has a context tag.
-fn decode_other<'a>(tlv: &Tlv<'a>, parent: &Reader<'a, '_>) -> Result<RawElement<'a>, DecodeError> {
-    if tlv.tag.class != Class::Context {
+///
+/// `decoded` has the tags of the services that the codec decodes. If `tlv` has the number of one of
+/// them, its form is wrong.
+fn decode_other<'a>(
+    tlv: &Tlv<'a>,
+    parent: &Reader<'a, '_>,
+    decoded: &[Tag],
+) -> Result<RawElement<'a>, DecodeError> {
+    let is_decoded = decoded.iter().any(|tag| tag.number == tlv.tag.number);
+    if tlv.tag.class != Class::Context || is_decoded {
         return Err(mms_error(DecodeErrorKind::InvalidTag, tlv.offset));
     }
     decode_raw(tlv, parent)

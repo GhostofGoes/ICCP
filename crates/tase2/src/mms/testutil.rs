@@ -8,10 +8,20 @@ use proptest::collection::{SizeRange, vec};
 use proptest::option;
 use proptest::prelude::*;
 
+use super::data::{Data, DataList};
 use super::error::{Reject, ServiceError};
 use super::initiate::Initiate;
 use super::name::{Identifier, ObjectName};
-use super::{DecodeItem, mms_error};
+use super::read_write::{
+    InformationReport, ReadRequest, ReadResponse, WriteRequest, WriteResponse, WriteResult,
+    WriteResults,
+};
+use super::service::{Request, Response, UnconfirmedService};
+use super::variable::{
+    AccessResult, AccessResults, Address, DataAccessError, VariableAccess, VariableEntry,
+    VariableList, VariableSpecification,
+};
+use super::{DecodeItem, Pdu, decode, mms_error};
 use crate::ber::{BitString, Budget, Reader, Writer};
 use crate::dialect::{DecodeCtx, Deviation, DeviationSink, Mode};
 use crate::error::{DecodeError, DecodeErrorKind, EncodeError, Layer};
@@ -145,6 +155,23 @@ pub(super) fn check_modes<'a, T: Debug + PartialEq>(
     in_tolerant.0.ok()
 }
 
+/// Asserts that the octets of a PDU decode to the same PDU, and that only a name has a deviation.
+#[track_caller]
+pub(super) fn assert_decodes_again(pdu: &Pdu<'_>) {
+    let octets = written(|w| pdu.encode(w));
+    let (result, deviations) = run(decode, Mode::Tolerant, &LIMITS, &octets);
+    assert_eq!(result.as_ref(), Ok(pdu), "{octets:02X?}");
+    for (deviation, offset) in &deviations {
+        let is_in_a_name = matches!(
+            deviation,
+            Deviation::MmsIdentifierTooLong { .. } | Deviation::MmsIdentifierCharacter { .. }
+        );
+        assert!(is_in_a_name, "{deviation:?} at {offset}, {octets:02X?}");
+    }
+    let result = run(decode, Mode::Strict, &LIMITS, &octets).0;
+    assert_eq!(result.is_ok(), deviations.is_empty(), "{octets:02X?}");
+}
+
 /// Calls `check` with each truncation of the vector, and with each change of one octet.
 pub(super) fn for_each_change(vector: &[u8], check: impl Fn(&[u8])) {
     for cut in 0..=vector.len() {
@@ -230,6 +257,17 @@ pub(super) fn written(call: impl FnOnce(&mut Writer<'_>) -> Result<(), EncodeErr
     w.as_bytes().to_vec()
 }
 
+/// Returns the view that `from_encoded` makes from these items. The test does not free its octets.
+pub(super) fn view<T, V>(
+    items: &[T],
+    encode: fn(&T, &mut Writer<'_>) -> Result<(), EncodeError>,
+    from_encoded: Decode<'static, V>,
+) -> V {
+    let content = written(|w| items.iter().rev().try_for_each(|item| encode(item, w)));
+    let result = run(from_encoded, Mode::Tolerant, &LIMITS, content.leak()).0;
+    result.unwrap()
+}
+
 pub(super) const fn id(bytes: &[u8]) -> Identifier<'_> {
     Identifier::from_bytes(bytes)
 }
@@ -281,6 +319,98 @@ pub(super) fn arb_name() -> impl Strategy<Value = ObjectName<'static>> {
         (arb_identifier(), arb_identifier())
             .prop_map(|(domain, item)| ObjectName::DomainSpecific { domain, item }),
     ]
+}
+
+fn arb_address() -> impl Strategy<Value = Address<'static>> {
+    prop_oneof![
+        (any::<u64>(), 0..64_u32).prop_map(|(value, shift)| Address::Numeric(value >> shift)),
+        arb_static(0..=300).prop_map(Address::Symbolic),
+        arb_static(0..=300).prop_map(Address::Unconstrained),
+    ]
+}
+
+pub(super) fn arb_entry() -> impl Strategy<Value = VariableEntry<'static>> {
+    let variable = prop_oneof![
+        arb_name().prop_map(VariableSpecification::Name),
+        arb_address().prop_map(VariableSpecification::Address),
+        arb_part().prop_map(VariableSpecification::Description),
+        arb_part().prop_map(VariableSpecification::ScatteredAccess),
+        Just(VariableSpecification::Invalidated),
+    ];
+    (variable, option::of(arb_part())).prop_map(|(variable, alternate_access)| VariableEntry {
+        variable,
+        alternate_access,
+    })
+}
+
+/// A value of three kinds. The tests of the module `data` use each kind.
+fn arb_value() -> impl Strategy<Value = Data<'static>> {
+    let value = || {
+        prop_oneof![
+            arb_integer().prop_map(Data::Integer),
+            arb_static(0..=300).prop_map(Data::VisibleString),
+        ]
+    };
+    let structure = vec(value(), 0..4)
+        .prop_map(|members| Data::Structure(view(&members, Data::encode, DataList::from_encoded)));
+    prop_oneof![2 => value(), 1 => structure]
+}
+
+pub(super) fn arb_result() -> impl Strategy<Value = AccessResult<'static>> {
+    prop_oneof![
+        1 => arb_integer().prop_map(|code| AccessResult::Failure(DataAccessError(code))),
+        2 => arb_value().prop_map(AccessResult::Success),
+    ]
+}
+
+fn arb_access() -> impl Strategy<Value = VariableAccess<'static>> {
+    let variables = vec(arb_entry(), 0..4)
+        .prop_map(|entries| view(&entries, VariableEntry::encode, VariableList::from_encoded));
+    prop_oneof![
+        variables.prop_map(VariableAccess::Variables),
+        arb_name().prop_map(VariableAccess::ListName),
+    ]
+}
+
+fn arb_results() -> impl Strategy<Value = AccessResults<'static>> {
+    vec(arb_result(), 0..5)
+        .prop_map(|results| view(&results, AccessResult::encode, AccessResults::from_encoded))
+}
+
+/// A request of the module `read_write`.
+pub(super) fn arb_access_request() -> impl Strategy<Value = Request<'static>> {
+    let read = (any::<bool>(), arb_access()).prop_map(|(specification_with_result, access)| {
+        Request::Read(ReadRequest {
+            specification_with_result,
+            access,
+        })
+    });
+    let data = vec(arb_value(), 0..5)
+        .prop_map(|values| view(&values, Data::encode, DataList::from_encoded));
+    let write = (arb_access(), data)
+        .prop_map(|(access, data)| Request::Write(WriteRequest { access, data }));
+    prop_oneof![read, write]
+}
+
+/// A response of the module `read_write`.
+pub(super) fn arb_access_response() -> impl Strategy<Value = Response<'static>> {
+    let read = (option::of(arb_access()), arb_results())
+        .prop_map(|(access, results)| Response::Read(ReadResponse { access, results }));
+    let result = prop_oneof![
+        Just(WriteResult::Success),
+        arb_integer().prop_map(|code| WriteResult::Failure(DataAccessError(code))),
+    ];
+    let write = vec(result, 0..5).prop_map(|results| {
+        let results = view(&results, WriteResult::encode, WriteResults::from_encoded);
+        Response::Write(WriteResponse { results })
+    });
+    prop_oneof![read, write]
+}
+
+pub(super) fn arb_report() -> impl Strategy<Value = UnconfirmedService<'static>> {
+    (arb_access(), arb_results()).prop_map(|(access, results)| {
+        UnconfirmedService::InformationReport(InformationReport { access, results })
+    })
 }
 
 pub(super) fn arb_error() -> impl Strategy<Value = ServiceError<'static>> {

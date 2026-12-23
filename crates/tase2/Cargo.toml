@@ -31,6 +31,7 @@ pcap-file = { version = "3", optional = true }
 thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
+dhat = "0.3.3"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [lints]

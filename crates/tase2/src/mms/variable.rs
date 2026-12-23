@@ -425,7 +425,6 @@ impl<'a> AccessResults<'a> {
 }
 
 /// Decodes a variable access. `parent` is the reader that returned `tlv`.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 uses it"))]
 pub(crate) fn decode_variable_access<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
@@ -450,7 +449,6 @@ pub(crate) fn decode_variable_list<'a>(
 
 /// Decodes the content of a list of results. The caller examines the tag, which depends on the
 /// service. `parent` is the reader that returned `tlv`.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 6 uses it"))]
 pub(crate) fn decode_access_results<'a>(
     tlv: &Tlv<'a>,
     parent: &Reader<'a, '_>,
@@ -530,14 +528,13 @@ fn decode_access_result<'a>(
 #[cfg(test)]
 mod tests {
     use proptest::collection::vec;
-    use proptest::option;
     use proptest::prelude::*;
     use proptest::sample::select;
 
     use super::*;
     use crate::dialect::{Deviation, Mode};
     use crate::mms::testutil::{
-        LIMITS, MODES, arb_name, arb_part, arb_static, assert_all_or_none, assert_ber_limits,
+        LIMITS, MODES, arb_entry, arb_name, arb_result, assert_all_or_none, assert_ber_limits,
         assert_both, assert_deviations, ber_error, check_modes, decode_first, domain_specific,
         element, for_each_change, id, run, tags_except, unknown_fields, written,
     };
@@ -1123,36 +1120,6 @@ mod tests {
             for_each_change(&vector, check);
         }
         for_each_change(&hex!("a00d80010aa2058601008a00850105"), check);
-    }
-
-    fn arb_address() -> impl Strategy<Value = Address<'static>> {
-        prop_oneof![
-            (any::<u64>(), 0..64_u32).prop_map(|(value, shift)| Address::Numeric(value >> shift)),
-            arb_static(0..=300).prop_map(Address::Symbolic),
-            arb_static(0..=300).prop_map(Address::Unconstrained),
-        ]
-    }
-
-    fn arb_entry() -> impl Strategy<Value = VariableEntry<'static>> {
-        let variable = prop_oneof![
-            arb_name().prop_map(VariableSpecification::Name),
-            arb_address().prop_map(VariableSpecification::Address),
-            arb_part().prop_map(VariableSpecification::Description),
-            arb_part().prop_map(VariableSpecification::ScatteredAccess),
-            Just(VariableSpecification::Invalidated),
-        ];
-        (variable, option::of(arb_part())).prop_map(|(variable, alternate_access)| VariableEntry {
-            variable,
-            alternate_access,
-        })
-    }
-
-    fn arb_result() -> impl Strategy<Value = AccessResult<'static>> {
-        prop_oneof![
-            any::<i64>().prop_map(|code| AccessResult::Failure(DataAccessError(code))),
-            any::<i64>().prop_map(|value| AccessResult::Success(Data::Integer(value))),
-            arb_static(0..=300).prop_map(|text| AccessResult::Success(Data::VisibleString(text))),
-        ]
     }
 
     /// Octets that look like a list of variables or a list of results.

@@ -393,6 +393,17 @@ pub(crate) fn decode_data<'a>(
     decode_nested(tlv, parent, ctx, ctx.limits.max_mms_data_depth)
 }
 
+/// Decodes the content of a list of values that are not inside another one. The caller examines the
+/// tag, which depends on the service. `parent` is the reader that returned `tlv`.
+pub(crate) fn decode_data_list<'a>(
+    tlv: &Tlv<'a>,
+    parent: &Reader<'a, '_>,
+    ctx: &mut DecodeCtx<'_>,
+) -> Result<DataList<'a>, DecodeError> {
+    let depth_left = ctx.limits.max_mms_data_depth;
+    DataList::examine(tlv.content, parent.enter(tlv)?, ctx, depth_left)
+}
+
 /// Decodes a value. `depth_left` is the number of levels that the limit permits, with the level of
 /// this value.
 fn decode_nested<'a>(

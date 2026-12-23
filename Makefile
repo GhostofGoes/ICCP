@@ -123,8 +123,9 @@ deny:
 	cargo deny --manifest-path fuzz/Cargo.toml --all-features --locked check
 
 # --allow-dirty: `make all` runs before the commit. CI has a clean checkout.
-# Cargo warns that tests/capture_replay.rs is not in the package. That is correct:
-# the test reads the reference capture, which is outside the package.
+# Cargo warns that the two files of tests/ are not in the package. That is correct:
+# capture_replay.rs reads the reference capture, which is outside the package, and
+# report_allocations.rs is a test for the developers of the crate only.
 package:
 	cargo package -p tase2 --locked --allow-dirty
 	cargo package -p tase2 --locked --allow-dirty --list | grep -qx LICENSE
