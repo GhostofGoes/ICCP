@@ -105,6 +105,8 @@ impl<'b> Writer<'b> {
     /// # Errors
     ///
     /// - [`EncodeError::InvalidMark`] if the mark is larger than [`len`](Self::len).
+    /// - [`EncodeError::InvalidValue`] for the universal tag 0. BER reserves it for the
+    ///   end-of-contents octets, and [`Reader::read`](super::Reader::read) rejects it.
     /// - [`EncodeError::ValueTooLarge`] if the content has more than `u32::MAX` octets.
     /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
     pub fn wrap(&mut self, tag: Tag, mark: Mark) -> Result<(), EncodeError> {
@@ -122,7 +124,8 @@ impl<'b> Writer<'b> {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
+    /// - [`EncodeError::InvalidValue`] for the universal tag 0, as for [`wrap`](Self::wrap).
+    /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
     pub fn integer(&mut self, tag: Tag, value: i64) -> Result<(), EncodeError> {
         let octets = value.to_be_bytes();
         let mut content = octets.as_slice();
@@ -137,6 +140,7 @@ impl<'b> Writer<'b> {
     ///
     /// # Errors
     ///
+    /// - [`EncodeError::InvalidValue`] for the universal tag 0, as for [`wrap`](Self::wrap).
     /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
     /// - [`EncodeError::ValueTooLarge`] if the content has more than `u32::MAX` octets.
     pub fn octets(&mut self, tag: Tag, value: &[u8]) -> Result<(), EncodeError> {
@@ -148,7 +152,8 @@ impl<'b> Writer<'b> {
     /// # Errors
     ///
     /// - [`EncodeError::InvalidValue`] if there are fewer than two arcs, if the first arc is more
-    ///   than 2, or if the second arc is more than 39 and the first arc is 0 or 1.
+    ///   than 2, or if the second arc is more than 39 and the first arc is 0 or 1. It is also the
+    ///   error for the universal tag 0, as for [`wrap`](Self::wrap).
     /// - [`EncodeError::ValueTooLarge`] if the value that the first two arcs share does not fit in
     ///   a `u64`. The value is 40 times the first arc, plus the second arc.
     /// - [`EncodeError::BufferFull`] if the buffer does not have sufficient space.
@@ -215,6 +220,9 @@ impl<'b> Writer<'b> {
 
     /// Writes the identifier octets. After an error, a part of a long form can remain.
     fn tag(&mut self, tag: Tag) -> Result<(), EncodeError> {
+        if tag.class == Class::Universal && tag.number == 0 {
+            return Err(EncodeError::InvalidValue);
+        }
         let class = match tag.class {
             Class::Universal => 0x00,
             Class::Application => 0x40,
@@ -336,6 +344,9 @@ mod tests {
         let numbers = [0, 30, 31, 127, 128, 16_383, 16_384, u32::MAX];
         for class in classes {
             for number in numbers {
+                if (class, number) == (Class::Universal, 0) {
+                    continue;
+                }
                 for constructed in [false, true] {
                     let tag = Tag {
                         class,
@@ -346,6 +357,33 @@ mod tests {
                     assert_eq!(Tag::decode(&bytes), Ok((tag, tag.encoded_len())));
                     assert_eq!(bytes[tag.encoded_len()..], [0x00], "{tag:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_universal_tag_0_is_not_permitted() {
+        type Call = fn(&mut Writer<'_>, Tag) -> Result<(), EncodeError>;
+        let calls: [Call; 5] = [
+            |w, tag| w.octets(tag, &[]),
+            |w, tag| w.octets(tag, &[1, 2]),
+            |w, tag| w.integer(tag, 5),
+            |w, tag| w.oid(tag, &[1, 0]),
+            |w, tag| w.wrap(tag, Mark(1)),
+        ];
+        let tag = Tag::universal(0);
+        for (index, call) in calls.into_iter().enumerate() {
+            for tag in [tag, tag.constructed()] {
+                let mut buf = [0; 16];
+                let mut w = Writer::new(&mut buf);
+                w.prepend(&[0xAA, 0xBB]).unwrap();
+                assert_eq!(call(&mut w, tag), Err(EncodeError::InvalidValue), "{index}");
+                assert_eq!(w.as_bytes(), [0xAA, 0xBB]);
+            }
+            // The number 0 of each other class is permitted.
+            let others = [Class::Application, Class::Context, Class::Private];
+            for tag in others.map(|class| Tag { class, ..tag }) {
+                assert!(written(|w| w.prepend(&[0xAA]).and_then(|()| call(w, tag))).is_ok());
             }
         }
     }
