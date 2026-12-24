@@ -1018,6 +1018,7 @@ The code differs from the task text above in the points of this table. The task 
 | 7 | The encoder of a delete request always writes the scope, also the value 0 | By its source code, the server of libiec61850 gives no reply to a request without this field (note 20, section 11) |
 | 7 | `DeleteListRequest` has a second constructor, `with_scope` | The scopes 1, 2, and 3 need no names |
 | 8 | Each of the tests `each_decoder_gets_the_mode_and_the_sink` and `each_decoder_gets_the_limits_of_the_dissector` has two rows for an MMS PDU, and not one | An MMS PDU also comes in the user information of an ACSE APDU, and each of the two places needs the context of the call |
+| 8 | The replay test also encodes each PDU and the items of each list again, and it compares the octets with the capture | Decision C42. The comparison finds a wrong value that the counts do not find. The test holds and prints no name and no value of the capture |
 | 9 | The target has 37 seeds, and some of them hold test vectors of Tasks 2 and 3 | The seeds then have each kind of data, type, and variable |
 | 9 | The second decode can report only deviations that the first decode reported, in the same order | A view keeps its octets, so an unknown field of an item stays in the encoded PDU |
 | 9 | The target also encodes each item that it visits, decodes it again, and compares the two. An object identifier is the exception | `Pdu::encode` copies the octets of a view, so the round trip of the PDU does not run the encoder of an item |

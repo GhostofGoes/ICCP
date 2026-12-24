@@ -15,17 +15,20 @@ mod helpers {
 
     use flate2::read::MultiGzDecoder;
     use tase2::acse::Apdu;
+    use tase2::ber::Writer;
     use tase2::cli::capture::{Connection, read_connections};
     use tase2::cotp::Tpdu;
-    use tase2::dialect::{Deviation, Mode};
+    use tase2::dialect::{DecodeCtx, Deviation, Discard, Mode};
     use tase2::dissect::{Dissector, Event, Side};
-    use tase2::error::DecodeError;
+    use tase2::error::{DecodeError, EncodeError};
     use tase2::limits::Limits;
-    use tase2::mms::Pdu;
-    use tase2::mms::data::Data;
+    use tase2::mms::data::{Data, DataList};
     use tase2::mms::initiate::{confirmed_service_name, unconfirmed_service_name};
-    use tase2::mms::service::{Request, UnconfirmedService};
-    use tase2::mms::variable::VariableAccess;
+    use tase2::mms::name::Identifier;
+    use tase2::mms::read_write::WriteResult;
+    use tase2::mms::service::{Request, Response, UnconfirmedService};
+    use tase2::mms::variable::{AccessResult, AccessResults, VariableAccess, VariableEntry};
+    use tase2::mms::{self, Pdu};
     use tase2::session::Spdu;
 
     /// What the dissector gives for one connection.
@@ -49,6 +52,12 @@ mod helpers {
         /// The count of the sides that lost their framing.
         pub(crate) framing_lost: usize,
         pub(crate) deviations: Vec<Deviation>,
+        /// The count of the PDUs with a service whose encoder gives the octets of the capture.
+        pub(crate) same_pdus: u32,
+        /// The count of the other PDUs with a service, whose octets decode to the same PDU.
+        pub(crate) equal_pdus: u32,
+        /// The count of lists whose items encode to the octets of the capture, and of the others.
+        pub(crate) lists: [u32; 2],
     }
 
     impl Counts {
@@ -56,7 +65,11 @@ mod helpers {
             self.pdus.get(pdu).copied().unwrap_or_default()
         }
 
-        fn add(&mut self, event: Event<'_>) {
+        /// Adds one event. `user_data` holds the user data of the last DATA SPDU.
+        fn add(&mut self, event: Event<'_>, user_data: &mut Vec<u8>) {
+            if let Event::Spdu(Spdu::Data(octets)) = event {
+                *user_data = octets.to_vec();
+            }
             let pdu = match event {
                 Event::Tpdu(Tpdu::ConnectRequest(_)) => "cr",
                 Event::Tpdu(Tpdu::ConnectConfirm(_)) => "cc",
@@ -70,7 +83,7 @@ mod helpers {
                 Event::Acse(Apdu::Aarq(_)) => "aarq",
                 Event::Acse(Apdu::Aare(_)) => "aare",
                 Event::Mms(pdu) => {
-                    self.add_mms(&pdu);
+                    self.add_mms(&pdu, user_data);
                     "mms"
                 }
                 _ => "other",
@@ -78,7 +91,7 @@ mod helpers {
             increment(&mut self.pdus, pdu);
         }
 
-        fn add_mms(&mut self, pdu: &Pdu<'_>) {
+        fn add_mms(&mut self, pdu: &Pdu<'_>, user_data: &[u8]) {
             increment(&mut self.mms, pdu.name());
             let service = match pdu {
                 Pdu::ConfirmedRequest(request) => {
@@ -106,7 +119,104 @@ mod helpers {
                 _ => return,
             };
             increment(&mut self.services, (pdu.name(), service.unwrap()));
+            self.add_octets(pdu, user_data);
         }
+
+        /// Encodes the PDU and the items of its lists, and compares them with the capture. An
+        /// assertion here prints no octet of the capture.
+        fn add_octets(&mut self, pdu: &Pdu<'_>, user_data: &[u8]) {
+            let octets = encoded([pdu], |pdu, w| pdu.encode(w));
+            if user_data.ends_with(&octets) {
+                self.same_pdus = self.same_pdus.saturating_add(1);
+            } else {
+                let (limits, mut sink) = (Limits::default(), Discard);
+                let mut ctx = DecodeCtx::new(Mode::Strict, &limits, &mut sink);
+                assert!(mms::decode(&octets, &mut ctx).is_ok_and(|again| again == *pdu));
+                self.equal_pdus = self.equal_pdus.saturating_add(1);
+            }
+            match pdu {
+                Pdu::ConfirmedRequest(request) => match request.service {
+                    Request::Read(read) => self.add_access(read.access),
+                    Request::Write(write) => {
+                        self.add_access(write.access);
+                        self.add_data(write.data);
+                    }
+                    _ => {}
+                },
+                Pdu::ConfirmedResponse(response) => match response.service {
+                    Response::Read(read) => self.add_results(read.results),
+                    Response::Write(write) => {
+                        let items = encoded(write.results.iter(), WriteResult::encode);
+                        self.add_list(items == write.results.as_bytes());
+                    }
+                    Response::GetNameList(list) => {
+                        let items = encoded(list.identifiers.iter(), Identifier::encode);
+                        self.add_list(items == list.identifiers.as_bytes());
+                    }
+                    Response::GetNamedVariableListAttributes(list) => {
+                        self.add_access(VariableAccess::Variables(list.variables));
+                    }
+                    _ => {}
+                },
+                Pdu::Unconfirmed(unconfirmed) => {
+                    if let UnconfirmedService::InformationReport(report) = unconfirmed.service {
+                        self.add_access(report.access);
+                        self.add_results(report.results);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn add_list(&mut self, is_same: bool) {
+            let [same, others] = &mut self.lists;
+            let count = if is_same { same } else { others };
+            *count = count.saturating_add(1);
+        }
+
+        fn add_access(&mut self, access: VariableAccess<'_>) {
+            if let VariableAccess::Variables(variables) = access {
+                let items = encoded(variables.iter(), VariableEntry::encode);
+                self.add_list(items == variables.as_bytes());
+            }
+        }
+
+        fn add_results(&mut self, results: AccessResults<'_>) {
+            let items = encoded(results.iter(), AccessResult::encode);
+            self.add_list(items == results.as_bytes());
+            for result in results.iter() {
+                if let AccessResult::Success(value) = result {
+                    self.add_members(value);
+                }
+            }
+        }
+
+        fn add_data(&mut self, values: DataList<'_>) {
+            self.add_list(encoded(values.iter(), Data::encode) == values.as_bytes());
+            values.iter().for_each(|value| self.add_members(value));
+        }
+
+        fn add_members(&mut self, value: Data<'_>) {
+            if let Data::Array(values) | Data::Structure(values) = value {
+                self.add_data(values);
+            }
+        }
+    }
+
+    /// Encodes the items, one after the other.
+    fn encoded<T>(
+        items: impl IntoIterator<Item = T>,
+        encode: fn(&T, &mut Writer<'_>) -> Result<(), EncodeError>,
+    ) -> Vec<u8> {
+        let items: Vec<T> = items.into_iter().collect();
+        let mut buffer = vec![0; 65_536];
+        let mut writer = Writer::new(&mut buffer);
+        let result = items
+            .iter()
+            .rev()
+            .try_for_each(|item| encode(item, &mut writer));
+        assert_eq!(result, Ok(()));
+        writer.as_bytes().to_vec()
     }
 
     fn increment<K: Ord>(counts: &mut BTreeMap<K, u32>, key: K) {
@@ -135,11 +245,13 @@ mod helpers {
         let mut dissector = Dissector::new(mode, Limits::default());
         let mut counts = Counts::default();
         let mut deviations = Vec::new();
+        // Not in `Counts`, because a failed assertion prints the counts.
+        let mut user_data = Vec::new();
         for segment in &connection.segments {
             dissector.gap(segment.side, segment.missing.into());
             let mut octets = &segment.payload[..];
             while !octets.is_empty() {
-                let mut each = |event: Event<'_>| counts.add(event);
+                let mut each = |event: Event<'_>| counts.add(event, &mut user_data);
                 let result = dissector.push(segment.side, &mut octets, &mut deviations, &mut each);
                 let error = result.err().map(|error| (segment.packet, error));
                 counts.errors.extend(error);
@@ -305,6 +417,10 @@ fn the_reference_capture_has_the_services_of_note_09() {
         assert_eq!(variables, [Some(7)]);
         // Each request writes one value, which is a structure with 12 members.
         assert_eq!(counts.written_values, vec![vec![Some(12)]; 4]);
+        // The peer writes the boolean of a list attributes response as 01, and the encoder as FF.
+        assert_eq!((counts.same_pdus, counts.equal_pdus), (157, 4));
+        // The other lists have a boolean with the same difference.
+        assert_eq!(counts.lists, [305, 4]);
 
         let mut options = DecodeOptions::default();
         options.mode = mode;

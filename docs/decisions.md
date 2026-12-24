@@ -73,6 +73,12 @@ This file records each decision for the design of the project, in the order that
 |---|---|---|
 | Z31 | Documentation site | The user documentation is a site that Zensical builds. The site is a part of the roadmap. |
 
+## Round 5 (2026-12-24)
+
+| ID | Topic | Decision |
+|---|---|---|
+| C42 | Capture replay | A replay test can encode each PDU of a capture again and compare the octets with the capture. The test holds and prints no name and no value of the capture. |
+
 ## Future work
 
 - Rename the repository to the project name (U12).
