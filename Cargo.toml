@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 # The oldest supported Rust version. The `msrv` job in CI checks it.
 rust-version = "1.100"
