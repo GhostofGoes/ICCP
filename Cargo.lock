@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "tase2"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "clap",
  "dhat",
