@@ -346,6 +346,18 @@ Rules for reference material:
 - Benchmarks measure the two numbers of M1 in CI. The 250,000 points are the total in one process, and 64 associations share them. The update rate is measured in both directions for the Go binding and for the Python binding. In one direction, a client receives reports over loopback TCP. In the other direction, a server pushes updates.
 - Note 01, section 7, lists published defects of ICCP stacks. Each defect class becomes a test. One example is a time stamp far in the future.
 
+## Documentation
+
+The project has a documentation site for users (Z31). Zensical builds it from Markdown files in this repository.
+
+- The pages are in `docs/site/`, and the configuration is the file `zensical.toml` in the root of the repository.
+- The site explains how to install and use the crate, the simulator, and each binding. It also states the protocol coverage: the conformance blocks, the dialect options, and the limits of the decoders. It links to the evidence register.
+- The API reference of the Rust crate is on docs.rs, and that of the Go module is on pkg.go.dev. The site links to both. The Python reference is a part of the site, through the `mkdocstrings` support of Zensical.
+- The site starts in milestone 3, with the first bindings and the simulator. Each later milestone adds its pages.
+- CI builds the site in strict mode on each change, so a broken internal link fails the build. The link job that exists examines the external links.
+- The site is published on GitHub Pages with the first public release. Before that release, CI only builds it.
+- The version of Zensical is pinned. The first pin is 0.1.7. A later version must be at least 14 days old. Zensical is in beta, so an update can need a change of the configuration.
+
 ## Packaging and release
 
 - Releasaurus makes each release (M21). It reads the commit history, and it keeps a release pull request that raises the version and adds to `CHANGELOG.md`. After the maintainer merges that pull request, the tool tags the commit and publishes the GitHub release. No person edits the changelog.
@@ -363,11 +375,11 @@ Rules for reference material:
 
 ## Milestones
 
-The order is the decision N11. Each milestone ends with passing tests and updated documentation. Each milestone after milestone 3 adds its features to the simulator. Milestone 4 adds the protocol version to the file format of the simulator.
+The order is the decision N11. Each milestone ends with passing tests and updated documentation. Each milestone after milestone 3 adds its features to the simulator and its pages to the documentation site. Milestone 4 adds the protocol version to the file format of the simulator.
 
 1. The codec and the five lower layers. They decode the reference capture up to the MMS PDU. Fuzzing, CI, and the `decode` command start here.
 2. MMS, the association state machine, and the driver, with peer tests against libiec61850, `rusty-iccp`, and `telcon-tase2`.
-3. Block 1 as client and server in both protocol versions, with a minimal simulator. The first Python and Go bindings arrive here, with batch delivery and the codec level.
+3. Block 1 as client and server in both protocol versions, with a minimal simulator. The first Python and Go bindings arrive here, with batch delivery and the codec level. The jobs that build and publish the packages also arrive here. The documentation site starts here.
 4. Block 2, both roles on one association, the asyncio API, and the M1 benchmarks.
 5. TLS.
 6. Block 5, then Block 4, then Block 3.
@@ -398,6 +410,7 @@ The order is the decision N11. Each milestone ends with passing tests and update
 - The token of the release tool in CI, and the link from a new tag to the jobs that build and publish.
 - The generator for the Go and Python PDU types, and its place in the workspace.
 - The split of each milestone into tasks.
+- The pages, the navigation, and the theme of the documentation site.
 
 ## References
 

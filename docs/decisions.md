@@ -67,6 +67,12 @@ This file records each decision for the design of the project, in the order that
 | K22 | Minimum Rust version, raised | 1.100, which is also the version of the development toolchain. This replaces the value in V1. The rule of V1 stays: a later raise occurs only in a minor release. |
 | M21 | Release tool | Releasaurus makes each release: the version, the changelog, the tag, and the GitHub release. No person edits the changelog. |
 
+## Round 4 (2026-12-23)
+
+| ID | Topic | Decision |
+|---|---|---|
+| Z31 | Documentation site | The user documentation is a site that Zensical builds. The site is a part of the roadmap. |
+
 ## Future work
 
 - Rename the repository to the project name (U12).
