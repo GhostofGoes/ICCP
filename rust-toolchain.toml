@@ -2,6 +2,6 @@
 # Clippy release adds lints, and CI denies warnings. Dependabot proposes updates.
 # Users of the library need only the `rust-version` in Cargo.toml, which can be older.
 [toolchain]
-channel = "1.100"
+channel = "1.101"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
